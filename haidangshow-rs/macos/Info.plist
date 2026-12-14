@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleName</key><string>Haidangshow Mixer</string>
+	<key>CFBundleDisplayName</key><string>Haidangshow Mixer</string>
+	<key>CFBundleIdentifier</key><string>app.haidangshow.mixer</string>
+	<key>CFBundleExecutable</key><string>haidangshow</string>
+	<key>CFBundleIconFile</key><string>icon</string>
+	<key>CFBundlePackageType</key><string>APPL</string>
+	<key>CFBundleShortVersionString</key><string>2.0.0</string>
+	<key>CFBundleVersion</key><string>2.0.0</string>
+	<key>LSMinimumSystemVersion</key><string>11.0</string>
+	<key>NSHighResolutionCapable</key><true/>
+	<key>NSCameraUsageDescription</key><string>Haidangshow Mixer dùng camera làm nguồn hình.</string>
+	<key>NSMicrophoneUsageDescription</key><string>Haidangshow Mixer dùng micro để thu âm và ghi hình.</string>
+</dict>
+</plist>

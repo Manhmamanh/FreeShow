@@ -1,0 +1,115 @@
+name: Haidangshow Mixer (Rust) macOS build
+
+# Builds the native Rust mixer (haidangshow-rs) as an ad-hoc signed .app inside a .dmg,
+# with a static FFmpeg bundled in Contents/Resources. Attached to the "rust-mixer-latest" pre-release.
+on:
+  push:
+    branches:
+      - "feature/rust-mixer"
+    paths:
+      - "haidangshow-rs/**"
+      - ".github/workflows/rust-mixer-mac.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: rust-mixer-mac-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RELEASE_TAG: rust-mixer-latest
+  FFMPEG_STATIC: https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1
+
+jobs:
+  mac:
+    name: "macOS ${{ matrix.arch }}"
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-14
+          - arch: x64
+            runner: macos-15-intel
+    defaults:
+      run:
+        working-directory: haidangshow-rs
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            haidangshow-rs/target
+          key: rust-mixer-${{ matrix.arch }}-${{ hashFiles('haidangshow-rs/Cargo.lock') }}
+
+      - name: Unit tests (no GPU / device tests)
+        run: |
+          set -o pipefail
+          brew list ffmpeg >/dev/null 2>&1 || brew install ffmpeg >/dev/null
+          cargo test --release --lib -- --skip gpu:: 2>&1 | tee -a "$RUNNER_TEMP/build.log"
+
+      - name: Build release
+        run: |
+          set -o pipefail
+          cargo build --release 2>&1 | tee -a "$RUNNER_TEMP/build.log"
+
+      - name: Bundle .app with FFmpeg
+        run: |
+          set -euo pipefail
+          APP="dist/Haidangshow Mixer.app"
+          rm -rf dist && mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+          cp target/release/haidangshow "$APP/Contents/MacOS/haidangshow"
+          cp macos/Info.plist "$APP/Contents/Info.plist"
+          cp ../public/icon.icns "$APP/Contents/Resources/icon.icns"
+          curl -fsSL --retry 4 "$FFMPEG_STATIC/ffmpeg-darwin-${{ matrix.arch }}.gz" -o ffmpeg.gz
+          gunzip -c ffmpeg.gz > "$APP/Contents/Resources/ffmpeg"
+          chmod +x "$APP/Contents/Resources/ffmpeg"
+          "$APP/Contents/Resources/ffmpeg" -hide_banner -version | head -1
+          codesign --force --deep --sign - "$APP"
+          codesign --verify --verbose "$APP"
+          ln -s /Applications dist/Applications
+          hdiutil create -volname "Haidangshow Mixer" -srcfolder dist -ov -format UDZO "HaidangshowMixer-${{ matrix.arch }}.dmg"
+          ls -la *.dmg
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HaidangshowMixer-macOS-${{ matrix.arch }}
+          path: haidangshow-rs/HaidangshowMixer-${{ matrix.arch }}.dmg
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Attach .dmg to the rust-mixer-latest pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          NOTES="Haidangshow Mixer bản Rust gốc (egui + wgpu + FFmpeg), chưa notarize. Sau khi cài, chạy: xattr -cr \"/Applications/Haidangshow Mixer.app\""
+          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" --prerelease --target "$GITHUB_SHA" \
+              --title "Haidangshow Mixer – Rust (test build)" --notes "$NOTES" || true
+          fi
+          for attempt in 1 2 3 4; do
+            gh release upload "$RELEASE_TAG" "HaidangshowMixer-${{ matrix.arch }}.dmg" --clobber && break
+            echo "upload failed (attempt $attempt), retrying"; sleep $((attempt * 10))
+          done
+
+      - name: Report log tail as annotations
+        if: failure()
+        run: |
+          LOG="$RUNNER_TEMP/build.log"; touch "$LOG"
+          tail -n 120 "$LOG" | grep -v '^\s*$' | tail -n 90 | tr -d '\r' | cut -c1-300 | sed 's/%/%25/g' > tail.log
+          split -l 15 tail.log chunk_
+          for c in chunk_*; do
+            msg=$(awk 'BEGIN{ORS="%0A"} {print}' "$c")
+            echo "::error title=Build log (${{ matrix.arch }}) ${c#chunk_}::$msg"
+          done

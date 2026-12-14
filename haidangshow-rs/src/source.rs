@@ -1,0 +1,298 @@
+//! Picture and sound sources. Every picture source delivers I420 (YUV 4:2:0) frames of a fixed size:
+//! 1.5 bytes per pixel instead of 4 for RGBA, converted to RGB on the GPU.
+
+use crate::audio::{Channel, CHANNELS, SAMPLE_RATE};
+use crate::ffmpeg;
+use crate::state::InputKind;
+use crossbeam_channel::{Receiver, Sender};
+use std::io::{BufRead, BufReader, Read};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PixelFormat {
+    I420,
+    Rgba,
+}
+
+#[derive(Clone, Debug)]
+pub struct Frame {
+    pub width: u32,
+    pub height: u32,
+    pub format: PixelFormat,
+    pub data: Arc<Vec<u8>>,
+    /// increases with every new frame of this source
+    pub seq: u64,
+}
+
+pub fn i420_size(w: u32, h: u32) -> usize {
+    (w * h + 2 * (w / 2) * (h / 2)) as usize
+}
+
+#[derive(Default)]
+struct Shared {
+    latest: Mutex<Option<Frame>>,
+    taps: Mutex<Vec<Sender<Frame>>>,
+    error: Mutex<Option<String>>,
+    stop: AtomicBool,
+    frames: AtomicU64,
+}
+
+/// A running source. Dropping it stops FFmpeg.
+pub struct Source {
+    shared: Arc<Shared>,
+    child: Option<Child>,
+    fifo: Option<PathBuf>,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl Source {
+    /// latest decoded frame (cheap: the pixels are shared)
+    pub fn latest(&self) -> Option<Frame> {
+        self.shared.latest.lock().unwrap().clone()
+    }
+
+    /// every new frame (for ISO recording). Frames are dropped when the receiver is slow.
+    pub fn tap(&self) -> Receiver<Frame> {
+        let (tx, rx) = crossbeam_channel::bounded(8);
+        self.shared.taps.lock().unwrap().push(tx);
+        rx
+    }
+
+    pub fn error(&self) -> Option<String> {
+        self.shared.error.lock().unwrap().clone()
+    }
+
+    pub fn frame_count(&self) -> u64 {
+        self.shared.frames.load(Ordering::Relaxed)
+    }
+
+    /// still image (decoded once)
+    pub fn image(path: &Path) -> Result<Self, String> {
+        let img = image::open(path).map_err(|e| format!("Không mở được ảnh: {e}"))?.to_rgba8();
+        let (w, h) = img.dimensions();
+        let shared = Arc::new(Shared::default());
+        *shared.latest.lock().unwrap() = Some(Frame { width: w, height: h, format: PixelFormat::Rgba, data: Arc::new(img.into_raw()), seq: 1 });
+        shared.frames.store(1, Ordering::Relaxed);
+        Ok(Self { shared, child: None, fifo: None, width: w, height: h })
+    }
+
+    /// camera, screen, video file or test pattern through FFmpeg, scaled/padded to `w`x`h`.
+    /// For video files with sound, the sound goes to `audio`.
+    pub fn ffmpeg(kind: InputKind, source: &str, w: u32, h: u32, fps: u32, audio: Option<Arc<Channel>>) -> Result<Self, String> {
+        let mut cmd = ffmpeg::command().ok_or("Chưa có FFmpeg")?;
+        // -y: the named pipe already exists
+        cmd.arg("-y").args(ffmpeg::capture_input_args(kind, source, w, h, fps));
+        let filter = format!("scale={w}:{h}:force_original_aspect_ratio=decrease:flags=fast_bilinear,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,fps={fps},format=yuv420p");
+        cmd.args(["-map", "0:v:0", "-vf", &filter, "-f", "rawvideo", "pipe:1"]);
+
+        let mut fifo = None;
+        if kind == InputKind::Video && audio.is_some() && has_audio_stream(source) {
+            let path = make_fifo("video-audio")?;
+            cmd.args(["-map", "0:a:0", "-f", "f32le", "-ar", &SAMPLE_RATE.to_string(), "-ac", &CHANNELS.to_string()]);
+            cmd.arg(&path);
+            fifo = Some(path);
+        }
+
+        let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("Không chạy được FFmpeg: {e}"))?;
+        let shared = Arc::new(Shared::default());
+
+        // errors from FFmpeg (camera busy, file missing...)
+        let stderr = child.stderr.take().unwrap();
+        let s = shared.clone();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                log::warn!("ffmpeg: {line}");
+                *s.error.lock().unwrap() = Some(line);
+            }
+        });
+
+        let mut stdout = child.stdout.take().unwrap();
+        let s = shared.clone();
+        let size = i420_size(w, h);
+        std::thread::Builder::new()
+            .name("video-decode".into())
+            .spawn(move || {
+                let mut seq = 0;
+                loop {
+                    let mut buf = vec![0u8; size];
+                    if stdout.read_exact(&mut buf).is_err() || s.stop.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    seq += 1;
+                    let frame = Frame { width: w, height: h, format: PixelFormat::I420, data: Arc::new(buf), seq };
+                    s.taps.lock().unwrap().retain(|tx| !matches!(tx.try_send(frame.clone()), Err(crossbeam_channel::TrySendError::Disconnected(_))));
+                    *s.latest.lock().unwrap() = Some(frame);
+                    s.frames.store(seq, Ordering::Relaxed);
+                }
+            })
+            .map_err(|e| e.to_string())?;
+
+        if let (Some(path), Some(channel)) = (fifo.clone(), audio) {
+            let s = shared.clone();
+            std::thread::spawn(move || read_pcm(std::fs::File::open(&path), channel, s));
+        }
+
+        Ok(Self { shared, child: Some(child), fifo, width: w, height: h })
+    }
+
+    /// music/sound file (no picture): decoded in real time into `audio`
+    pub fn audio_file(path: &str, looping: bool, audio: Arc<Channel>) -> Result<Self, String> {
+        let mut cmd = ffmpeg::command().ok_or("Chưa có FFmpeg")?;
+        cmd.arg("-re");
+        if looping {
+            cmd.args(["-stream_loop", "-1"]);
+        }
+        cmd.args(["-i", path, "-vn", "-f", "f32le", "-ar", &SAMPLE_RATE.to_string(), "-ac", &CHANNELS.to_string(), "pipe:1"]);
+        let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| format!("Không chạy được FFmpeg: {e}"))?;
+        let shared = Arc::new(Shared::default());
+        let stdout = child.stdout.take().unwrap();
+        let s = shared.clone();
+        std::thread::spawn(move || read_pcm(Ok(stdout), audio, s));
+        Ok(Self { shared, child: Some(child), fifo: None, width: 0, height: 0 })
+    }
+
+    /// still running (false when a file ended or FFmpeg failed)
+    pub fn is_running(&mut self) -> bool {
+        match &mut self.child {
+            Some(c) => matches!(c.try_wait(), Ok(None)),
+            None => true,
+        }
+    }
+}
+
+fn read_pcm<R: Read>(reader: std::io::Result<R>, channel: Arc<Channel>, shared: Arc<Shared>) {
+    let Ok(mut reader) = reader else { return };
+    let mut bytes = vec![0u8; 4 * CHANNELS * 480];
+    let mut samples = Vec::with_capacity(CHANNELS * 480);
+    while !shared.stop.load(Ordering::Relaxed) {
+        if reader.read_exact(&mut bytes).is_err() {
+            break;
+        }
+        samples.clear();
+        samples.extend(bytes.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])));
+        channel.push(&samples);
+    }
+}
+
+impl Drop for Source {
+    fn drop(&mut self) {
+        self.shared.stop.store(true, Ordering::Relaxed);
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        if let Some(fifo) = self.fifo.take() {
+            // release a reader still waiting for FFmpeg to open the pipe
+            let _ = std::fs::OpenOptions::new().write(true).custom_flags_nonblock().open(&fifo);
+            let _ = std::fs::remove_file(fifo);
+        }
+    }
+}
+
+trait NonBlock {
+    fn custom_flags_nonblock(&mut self) -> &mut Self;
+}
+impl NonBlock for std::fs::OpenOptions {
+    fn custom_flags_nonblock(&mut self) -> &mut Self {
+        use std::os::unix::fs::OpenOptionsExt;
+        self.custom_flags(libc::O_NONBLOCK)
+    }
+}
+
+/// named pipe in the temp folder (FFmpeg writes a second stream into it)
+pub fn make_fifo(name: &str) -> Result<PathBuf, String> {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let path = std::env::temp_dir().join(format!("haidangshow-{}-{}-{}.pipe", std::process::id(), name, COUNTER.fetch_add(1, Ordering::Relaxed)));
+    let _ = std::fs::remove_file(&path);
+    let c = std::ffi::CString::new(path.to_string_lossy().as_bytes()).map_err(|e| e.to_string())?;
+    // SAFETY: valid NUL-terminated path
+    if unsafe { libc::mkfifo(c.as_ptr(), 0o600) } != 0 {
+        return Err(format!("mkfifo: {}", std::io::Error::last_os_error()));
+    }
+    Ok(path)
+}
+
+/// does the media file contain sound?
+pub fn has_audio_stream(path: &str) -> bool {
+    let Some(mut cmd) = ffmpeg::command() else { return false };
+    // "-loglevel info" so the stream list is printed
+    cmd.args(["-loglevel", "info", "-i", path]);
+    cmd.output().map(|o| String::from_utf8_lossy(&o.stderr).contains("Audio:")).unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    fn wait_for(mut f: impl FnMut() -> bool, secs: u64) -> bool {
+        let end = Instant::now() + Duration::from_secs(secs);
+        while Instant::now() < end {
+            if f() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        false
+    }
+
+    #[test]
+    fn test_pattern_delivers_i420_frames_in_real_time() {
+        if ffmpeg::ffmpeg_path().is_none() {
+            return;
+        }
+        let src = Source::ffmpeg(InputKind::TestPattern, "testsrc2", 320, 180, 25, None).unwrap();
+        let tap = src.tap();
+        assert!(wait_for(|| src.frame_count() >= 5, 10), "no frames: {:?}", src.error());
+        let f = src.latest().unwrap();
+        assert_eq!((f.width, f.height, f.format), (320, 180, PixelFormat::I420));
+        assert_eq!(f.data.len(), i420_size(320, 180));
+        let start = src.frame_count();
+        std::thread::sleep(Duration::from_secs(1));
+        let fps = src.frame_count() - start;
+        assert!((20..=30).contains(&fps), "fps {fps}");
+        assert!(tap.try_iter().count() > 0);
+    }
+
+    #[test]
+    fn video_file_sound_goes_to_its_channel() {
+        if ffmpeg::ffmpeg_path().is_none() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("hds-src-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("clip.mp4");
+        let ok = std::process::Command::new(ffmpeg::ffmpeg_path().unwrap())
+            .args(["-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=25:duration=2", "-f", "lavfi", "-i", "sine=frequency=440:duration=2", "-c:v", "libx264", "-c:a", "aac", "-shortest"])
+            .arg(&file)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok);
+        assert!(has_audio_stream(file.to_str().unwrap()));
+
+        let engine = crate::audio::Engine::start(false);
+        let ch = engine.channel(1);
+        let src = Source::ffmpeg(InputKind::Video, file.to_str().unwrap(), 320, 180, 25, Some(ch.clone())).unwrap();
+        assert!(wait_for(|| src.frame_count() >= 10, 10), "no frames: {:?}", src.error());
+        assert!(wait_for(|| ch.take_peak() > 0.05, 5), "no sound from the video file: {:?}", src.error());
+        drop(src);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn images_are_rgba() {
+        let dir = std::env::temp_dir().join(format!("hds-img-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.png");
+        image::RgbaImage::from_pixel(4, 2, image::Rgba([255, 0, 0, 255])).save(&file).unwrap();
+        let src = Source::image(&file).unwrap();
+        let f = src.latest().unwrap();
+        assert_eq!((f.width, f.height, f.format, f.data.len()), (4, 2, PixelFormat::Rgba, 32));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

@@ -1,0 +1,398 @@
+//! Mixer state: inputs, preview/program, transitions, PiP, FX. Saved as JSON between sessions.
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum InputKind {
+    /// camera / capture card (ffmpeg avfoundation / v4l2 device)
+    Camera,
+    /// whole screen capture (macOS avfoundation "Capture screen N")
+    Screen,
+    /// video file (loops)
+    Video,
+    /// still image
+    Image,
+    /// test pattern (also used by the tests)
+    TestPattern,
+    /// microphone / audio interface (no picture)
+    Microphone,
+    /// music / sound file (no picture)
+    AudioFile,
+}
+
+impl InputKind {
+    pub fn has_picture(self) -> bool {
+        !matches!(self, InputKind::Microphone | InputKind::AudioFile)
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            InputKind::Camera => "Camera",
+            InputKind::Screen => "Màn hình",
+            InputKind::Video => "Video",
+            InputKind::Image => "Ảnh",
+            InputKind::TestPattern => "Test",
+            InputKind::Microphone => "Micro",
+            InputKind::AudioFile => "Nhạc",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Chroma {
+    pub enabled: bool,
+    /// key colour, 0-1 RGB
+    pub color: [f32; 3],
+    pub similarity: f32,
+    pub smoothness: f32,
+    pub spill: f32,
+}
+
+impl Default for Chroma {
+    fn default() -> Self {
+        Self { enabled: false, color: [0.0, 1.0, 0.0], similarity: 0.4, smoothness: 0.08, spill: 0.1 }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Fx {
+    pub chroma: Chroma,
+    pub brightness: f32,
+    pub contrast: f32,
+    pub saturation: f32,
+    pub gamma: f32,
+    /// degrees
+    pub hue: f32,
+    /// -1 (cool) .. 1 (warm)
+    pub temperature: f32,
+    /// .cube file
+    pub lut_path: Option<String>,
+    pub lut_intensity: f32,
+}
+
+impl Default for Fx {
+    fn default() -> Self {
+        Self { chroma: Chroma::default(), brightness: 0.0, contrast: 1.0, saturation: 1.0, gamma: 1.0, hue: 0.0, temperature: 0.0, lut_path: None, lut_intensity: 1.0 }
+    }
+}
+
+impl Fx {
+    pub fn is_active(&self) -> bool {
+        let d = Fx::default();
+        self.chroma.enabled
+            || (self.brightness - d.brightness).abs() > 1e-3
+            || (self.contrast - d.contrast).abs() > 1e-3
+            || (self.saturation - d.saturation).abs() > 1e-3
+            || (self.gamma - d.gamma).abs() > 1e-3
+            || self.hue.abs() > 1e-3
+            || self.temperature.abs() > 1e-3
+            || self.lut_path.is_some()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Input {
+    pub id: u32,
+    pub name: String,
+    pub kind: InputKind,
+    /// device id/name, file path or test pattern name
+    pub source: String,
+    pub volume: f32,
+    pub muted: bool,
+    /// audio follow video: only audible while on air (ignored for inputs without picture)
+    pub audio_follow: bool,
+    /// microphone linked to a camera (device name), recorded in ISO and mixed when on air
+    pub linked_mic: Option<String>,
+    pub fx: Fx,
+    pub loop_video: bool,
+}
+
+impl Input {
+    pub fn new(id: u32, name: impl Into<String>, kind: InputKind, source: impl Into<String>) -> Self {
+        Self {
+            id,
+            name: name.into(),
+            kind,
+            source: source.into(),
+            volume: 1.0,
+            muted: false,
+            audio_follow: kind.has_picture(),
+            linked_mic: None,
+            fx: Fx::default(),
+            loop_video: true,
+        }
+    }
+    pub fn has_sound(&self) -> bool {
+        matches!(self.kind, InputKind::Video | InputKind::Microphone | InputKind::AudioFile) || self.linked_mic.is_some()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TransitionKind {
+    Cut,
+    Fade,
+    Wipe,
+    Slide,
+    Push,
+    Zoom,
+}
+
+impl TransitionKind {
+    pub const ALL: [TransitionKind; 6] = [TransitionKind::Cut, TransitionKind::Fade, TransitionKind::Wipe, TransitionKind::Slide, TransitionKind::Push, TransitionKind::Zoom];
+    pub fn label(self) -> &'static str {
+        match self {
+            TransitionKind::Cut => "CUT",
+            TransitionKind::Fade => "FADE",
+            TransitionKind::Wipe => "WIPE",
+            TransitionKind::Slide => "SLIDE",
+            TransitionKind::Push => "PUSH",
+            TransitionKind::Zoom => "ZOOM",
+        }
+    }
+    pub fn shader_id(self) -> u32 {
+        self as u32
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Pip {
+    pub input_id: u32,
+    pub enabled: bool,
+    /// position/size in percent of the program (0-100)
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    /// border width in px and colour
+    pub border: f32,
+    pub border_color: [f32; 3],
+    /// corner radius in px
+    pub radius: f32,
+}
+
+impl Pip {
+    pub fn preset(input_id: u32, slot: usize) -> Self {
+        // four corners, 28% wide (16:9)
+        let (x, y) = match slot % 4 {
+            0 => (69.0, 66.0),
+            1 => (3.0, 66.0),
+            2 => (69.0, 4.0),
+            _ => (3.0, 4.0),
+        };
+        Self { input_id, enabled: true, x, y, w: 28.0, h: 28.0, border: 4.0, border_color: [1.0, 1.0, 1.0], radius: 12.0 }
+    }
+}
+
+pub const PIP_SLOTS: usize = 4;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Settings {
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub video_bitrate_kbps: u32,
+    pub record_folder: Option<String>,
+    pub live_thumbnails: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self { width: 1920, height: 1080, fps: 30, video_bitrate_kbps: 8000, record_folder: None, live_thumbnails: true }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MixerState {
+    pub inputs: Vec<Input>,
+    pub preview: Option<u32>,
+    pub program: Option<u32>,
+    pub transition: TransitionKind,
+    pub transition_ms: u32,
+    pub pips: [Option<Pip>; PIP_SLOTS],
+    pub master_volume: f32,
+    pub settings: Settings,
+    pub next_id: u32,
+}
+
+impl Default for MixerState {
+    fn default() -> Self {
+        Self { inputs: vec![], preview: None, program: None, transition: TransitionKind::Fade, transition_ms: 800, pips: Default::default(), master_volume: 1.0, settings: Settings::default(), next_id: 1 }
+    }
+}
+
+impl MixerState {
+    pub fn add_input(&mut self, name: impl Into<String>, kind: InputKind, source: impl Into<String>) -> u32 {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.inputs.push(Input::new(id, name, kind, source));
+        if kind.has_picture() {
+            if self.program.is_none() {
+                self.program = Some(id);
+            } else if self.preview.is_none() {
+                self.preview = Some(id);
+            }
+        }
+        id
+    }
+
+    pub fn remove_input(&mut self, id: u32) {
+        self.inputs.retain(|i| i.id != id);
+        if self.preview == Some(id) {
+            self.preview = None;
+        }
+        if self.program == Some(id) {
+            self.program = None;
+        }
+        for slot in self.pips.iter_mut() {
+            if slot.as_ref().is_some_and(|p| p.input_id == id) {
+                *slot = None;
+            }
+        }
+    }
+
+    pub fn input(&self, id: u32) -> Option<&Input> {
+        self.inputs.iter().find(|i| i.id == id)
+    }
+    pub fn input_mut(&mut self, id: u32) -> Option<&mut Input> {
+        self.inputs.iter_mut().find(|i| i.id == id)
+    }
+
+    /// put/remove an input in a PiP slot (same input again toggles it on/off)
+    pub fn toggle_pip_slot(&mut self, slot: usize, input_id: u32) {
+        let Some(entry) = self.pips.get_mut(slot) else { return };
+        match entry {
+            Some(p) if p.input_id == input_id => p.enabled = !p.enabled,
+            _ => *entry = Some(Pip::preset(input_id, slot)),
+        }
+    }
+
+    pub fn active_pip_inputs(&self) -> Vec<u32> {
+        self.pips.iter().flatten().filter(|p| p.enabled).map(|p| p.input_id).collect()
+    }
+
+    pub fn load(path: &std::path::Path) -> Option<Self> {
+        let text = std::fs::read_to_string(path).ok()?;
+        serde_json::from_str(&text).ok()
+    }
+
+    pub fn save(&self, path: &std::path::Path) -> std::io::Result<()> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?)?;
+        std::fs::rename(tmp, path)
+    }
+}
+
+/// Live transition between program (A) and preview (B).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TransitionState {
+    pub from: u32,
+    pub to: u32,
+    pub kind: TransitionKind,
+    /// 0..1
+    pub progress: f32,
+    /// auto transition: start time (seconds, monotonic) and duration
+    pub auto: Option<(f64, f32)>,
+}
+
+/// Audio follow video gain of an input (0..1, before volume).
+pub fn on_air_factor(input_id: u32, program: Option<u32>, transition: Option<&TransitionState>, pips: &[u32]) -> f32 {
+    let mut f: f32 = 0.0;
+    match transition {
+        Some(t) => {
+            if t.from == input_id {
+                f = f.max(1.0 - t.progress);
+            }
+            if t.to == input_id {
+                f = f.max(t.progress);
+            }
+        }
+        None => {
+            if program == Some(input_id) {
+                f = 1.0;
+            }
+        }
+    }
+    if pips.contains(&input_id) {
+        f = 1.0;
+    }
+    f
+}
+
+pub fn input_gain(input: &Input, program: Option<u32>, transition: Option<&TransitionState>, pips: &[u32]) -> f32 {
+    if input.muted {
+        return 0.0;
+    }
+    if !input.audio_follow || !input.kind.has_picture() {
+        return input.volume;
+    }
+    input.volume * on_air_factor(input.id, program, transition, pips)
+}
+
+/// smooth ease in/out used for auto transitions
+pub fn ease(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    -((std::f32::consts::PI * t).cos() - 1.0) / 2.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn first_inputs_go_to_program_then_preview() {
+        let mut s = MixerState::default();
+        let a = s.add_input("A", InputKind::TestPattern, "testsrc2");
+        let mic = s.add_input("Mic", InputKind::Microphone, "dev");
+        let b = s.add_input("B", InputKind::TestPattern, "smptebars");
+        assert_eq!(s.program, Some(a));
+        assert_eq!(s.preview, Some(b));
+        assert_ne!(s.preview, Some(mic));
+    }
+
+    #[test]
+    fn afv_follows_program_and_transition() {
+        let mut s = MixerState::default();
+        let a = s.add_input("A", InputKind::Camera, "0");
+        let b = s.add_input("B", InputKind::Camera, "1");
+        let t = TransitionState { from: a, to: b, kind: TransitionKind::Fade, progress: 0.25, auto: None };
+        assert!((input_gain(s.input(a).unwrap(), s.program, Some(&t), &[]) - 0.75).abs() < 1e-6);
+        assert!((input_gain(s.input(b).unwrap(), s.program, Some(&t), &[]) - 0.25).abs() < 1e-6);
+        assert_eq!(input_gain(s.input(b).unwrap(), s.program, None, &[]), 0.0);
+        assert_eq!(input_gain(s.input(b).unwrap(), s.program, None, &[b]), 1.0);
+    }
+
+    #[test]
+    fn microphones_are_always_audible_unless_muted() {
+        let mut s = MixerState::default();
+        let m = s.add_input("Mic", InputKind::Microphone, "dev");
+        assert_eq!(input_gain(s.input(m).unwrap(), s.program, None, &[]), 1.0);
+        s.input_mut(m).unwrap().muted = true;
+        assert_eq!(input_gain(s.input(m).unwrap(), s.program, None, &[]), 0.0);
+    }
+
+    #[test]
+    fn pip_slots_toggle_and_clear_on_remove() {
+        let mut s = MixerState::default();
+        let a = s.add_input("A", InputKind::Camera, "0");
+        s.toggle_pip_slot(0, a);
+        assert_eq!(s.active_pip_inputs(), vec![a]);
+        s.toggle_pip_slot(0, a);
+        assert!(s.active_pip_inputs().is_empty());
+        s.remove_input(a);
+        assert!(s.pips[0].is_none());
+        assert_eq!(s.program, None);
+    }
+
+    #[test]
+    fn state_round_trips_as_json() {
+        let mut s = MixerState::default();
+        s.add_input("Cam", InputKind::Camera, "0");
+        let dir = std::env::temp_dir().join(format!("hds-state-{}", std::process::id()));
+        let file = dir.join("state.json");
+        s.save(&file).unwrap();
+        assert_eq!(MixerState::load(&file).unwrap(), s);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
