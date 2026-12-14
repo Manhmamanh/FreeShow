@@ -31,10 +31,15 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # macOS arm64 hosted runners are often unavailable: cross-compile arm64 on the Intel runner
           - arch: arm64
-            runner: macos-15
+            runner: macos-15-intel
+            target: aarch64-apple-darwin
+            native: false
           - arch: x64
             runner: macos-15-intel
+            target: x86_64-apple-darwin
+            native: true
     defaults:
       run:
         working-directory: haidangshow-rs
@@ -43,7 +48,7 @@ jobs:
       - uses: actions/checkout@v5
 
       - name: Install Rust
-        run: rustup toolchain install stable --profile minimal && rustup default stable
+        run: rustup toolchain install stable --profile minimal && rustup default stable && rustup target add ${{ matrix.target }}
 
       - uses: actions/cache@v4
         with:
@@ -60,10 +65,11 @@ jobs:
           curl -fsSL --retry 4 "$FFMPEG_STATIC/ffmpeg-darwin-${{ matrix.arch }}.gz" -o ffmpeg.gz
           gunzip -c ffmpeg.gz > "$RUNNER_TEMP/ffmpeg"
           chmod +x "$RUNNER_TEMP/ffmpeg"
-          "$RUNNER_TEMP/ffmpeg" -hide_banner -version | head -1
+          file "$RUNNER_TEMP/ffmpeg"
           echo "HAIDANGSHOW_FFMPEG=$RUNNER_TEMP/ffmpeg" >> "$GITHUB_ENV"
 
       - name: Unit tests (no GPU / device tests)
+        if: matrix.native
         timeout-minutes: 10
         run: |
           set -o pipefail
@@ -72,18 +78,19 @@ jobs:
       - name: Build release
         run: |
           set -o pipefail
-          cargo build --release 2>&1 | tee -a "$RUNNER_TEMP/build.log"
+          cargo build --release --target ${{ matrix.target }} 2>&1 | tee -a "$RUNNER_TEMP/build.log"
 
       - name: Bundle .app with FFmpeg
         run: |
           set -euo pipefail
           APP="dist/Haidangshow Mixer.app"
           rm -rf dist && mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-          cp target/release/haidangshow "$APP/Contents/MacOS/haidangshow"
+          cp target/${{ matrix.target }}/release/haidangshow "$APP/Contents/MacOS/haidangshow"
           cp macos/Info.plist "$APP/Contents/Info.plist"
           cp ../public/icon.icns "$APP/Contents/Resources/icon.icns"
           cp "$RUNNER_TEMP/ffmpeg" "$APP/Contents/Resources/ffmpeg"
           "$APP/Contents/Resources/ffmpeg" -hide_banner -version | head -1
+          file "$APP/Contents/MacOS/haidangshow"
           codesign --force --deep --sign - "$APP"
           codesign --verify --verbose "$APP"
           ln -s /Applications dist/Applications
