@@ -89,7 +89,7 @@ jobs:
           cp macos/Info.plist "$APP/Contents/Info.plist"
           cp ../public/icon.icns "$APP/Contents/Resources/icon.icns"
           cp "$RUNNER_TEMP/ffmpeg" "$APP/Contents/Resources/ffmpeg"
-          "$APP/Contents/Resources/ffmpeg" -hide_banner -version | head -1
+          file "$APP/Contents/Resources/ffmpeg"
           file "$APP/Contents/MacOS/haidangshow"
           codesign --force --deep --sign - "$APP"
           codesign --verify --verbose "$APP"
