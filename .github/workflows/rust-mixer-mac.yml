@@ -53,10 +53,20 @@ jobs:
             haidangshow-rs/target
           key: rust-mixer-${{ matrix.arch }}-${{ hashFiles('haidangshow-rs/Cargo.lock') }}
 
+      # static FFmpeg (no Homebrew: it builds from source on Intel and takes too long)
+      - name: Download static FFmpeg
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 4 "$FFMPEG_STATIC/ffmpeg-darwin-${{ matrix.arch }}.gz" -o ffmpeg.gz
+          gunzip -c ffmpeg.gz > "$RUNNER_TEMP/ffmpeg"
+          chmod +x "$RUNNER_TEMP/ffmpeg"
+          "$RUNNER_TEMP/ffmpeg" -hide_banner -version | head -1
+          echo "HAIDANGSHOW_FFMPEG=$RUNNER_TEMP/ffmpeg" >> "$GITHUB_ENV"
+
       - name: Unit tests (no GPU / device tests)
+        timeout-minutes: 10
         run: |
           set -o pipefail
-          brew list ffmpeg >/dev/null 2>&1 || brew install ffmpeg >/dev/null
           cargo test --release --lib -- --skip gpu:: 2>&1 | tee -a "$RUNNER_TEMP/build.log"
 
       - name: Build release
@@ -72,9 +82,7 @@ jobs:
           cp target/release/haidangshow "$APP/Contents/MacOS/haidangshow"
           cp macos/Info.plist "$APP/Contents/Info.plist"
           cp ../public/icon.icns "$APP/Contents/Resources/icon.icns"
-          curl -fsSL --retry 4 "$FFMPEG_STATIC/ffmpeg-darwin-${{ matrix.arch }}.gz" -o ffmpeg.gz
-          gunzip -c ffmpeg.gz > "$APP/Contents/Resources/ffmpeg"
-          chmod +x "$APP/Contents/Resources/ffmpeg"
+          cp "$RUNNER_TEMP/ffmpeg" "$APP/Contents/Resources/ffmpeg"
           "$APP/Contents/Resources/ffmpeg" -hide_banner -version | head -1
           codesign --force --deep --sign - "$APP"
           codesign --verify --verbose "$APP"
