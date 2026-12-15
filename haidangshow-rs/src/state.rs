@@ -20,6 +20,14 @@ pub enum InputKind {
     AudioFile,
     /// remote guest over WebRTC (VDO.Ninja invite link); `source` is the stream id
     Guest,
+    /// PowerPoint / Keynote / Word / Excel / PDF… shown page by page; `source` is the file path
+    Document,
+    /// web page (headless Chrome/Edge); `source` is the address
+    Web,
+    /// one app window (macOS); `source` is "id|app|title"
+    Window,
+    /// NDI source on the network; `source` is its NDI name
+    Ndi,
 }
 
 impl InputKind {
@@ -36,6 +44,10 @@ impl InputKind {
             InputKind::Microphone => "Micro",
             InputKind::AudioFile => "Nhạc",
             InputKind::Guest => "Khách mời",
+            InputKind::Document => "Tài liệu",
+            InputKind::Web => "Website",
+            InputKind::Window => "Cửa sổ",
+            InputKind::Ndi => "NDI",
         }
     }
 }
@@ -107,6 +119,12 @@ pub struct Input {
     pub linked_mic: Option<String>,
     pub fx: Fx,
     pub loop_video: bool,
+    /// document: page shown (0-based)
+    #[serde(default)]
+    pub page: u32,
+    /// document: go to the next page every N seconds while on air (0 = off)
+    #[serde(default)]
+    pub auto_advance_s: u32,
 }
 
 impl Input {
@@ -122,10 +140,12 @@ impl Input {
             linked_mic: None,
             fx: Fx::default(),
             loop_video: true,
+            page: 0,
+            auto_advance_s: 0,
         }
     }
     pub fn has_sound(&self) -> bool {
-        matches!(self.kind, InputKind::Video | InputKind::Microphone | InputKind::AudioFile | InputKind::Guest) || self.linked_mic.is_some()
+        matches!(self.kind, InputKind::Video | InputKind::Microphone | InputKind::AudioFile | InputKind::Guest | InputKind::Ndi) || self.linked_mic.is_some()
     }
 }
 
@@ -188,6 +208,7 @@ impl Pip {
 pub const PIP_SLOTS: usize = 4;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Settings {
     pub width: u32,
     pub height: u32,
@@ -195,11 +216,32 @@ pub struct Settings {
     pub video_bitrate_kbps: u32,
     pub record_folder: Option<String>,
     pub live_thumbnails: bool,
+    /// full-screen program output on this display number (1 = main); None = window only
+    pub output_display: Option<u32>,
+    /// send the program as an NDI source
+    pub ndi_output: bool,
+    pub ndi_name: String,
+    /// interface zoom (1.0 = 100 %)
+    pub ui_scale: f32,
+    /// width of a source tile in points
+    pub tile_width: f32,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { width: 1920, height: 1080, fps: 30, video_bitrate_kbps: 8000, record_folder: None, live_thumbnails: true }
+        Self {
+            width: 1920,
+            height: 1080,
+            fps: 30,
+            video_bitrate_kbps: 8000,
+            record_folder: None,
+            live_thumbnails: true,
+            output_display: None,
+            ndi_output: false,
+            ndi_name: "Haidangshow Program".into(),
+            ui_scale: 1.0,
+            tile_width: 210.0,
+        }
     }
 }
 

@@ -21,6 +21,7 @@ concurrency:
 env:
   RELEASE_TAG: rust-mixer-latest
   FFMPEG_STATIC: https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1
+  PDFIUM: https://github.com/bblanchon/pdfium-binaries/releases/download/chromium%2F8206
 
 jobs:
   mac:
@@ -68,6 +69,15 @@ jobs:
           file "$RUNNER_TEMP/ffmpeg"
           echo "HAIDANGSHOW_FFMPEG=$RUNNER_TEMP/ffmpeg" >> "$GITHUB_ENV"
 
+      # PDFium draws PowerPoint/Word/Excel/PDF pages (loaded at run time from Contents/Frameworks)
+      - name: Download PDFium
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/pdfium"
+          curl -fsSL --retry 4 "$PDFIUM/pdfium-mac-${{ matrix.arch }}.tgz" | tar xz -C "$RUNNER_TEMP/pdfium"
+          file "$RUNNER_TEMP/pdfium/lib/libpdfium.dylib"
+          echo "HAIDANGSHOW_PDFIUM=$RUNNER_TEMP/pdfium/lib/libpdfium.dylib" >> "$GITHUB_ENV"
+
       - name: Unit tests (no GPU / device tests)
         if: matrix.native
         timeout-minutes: 30
@@ -76,22 +86,25 @@ jobs:
           cargo test --release --lib -- --skip gpu:: 2>&1 | tee -a "$RUNNER_TEMP/build.log"
           # guests: local VDO.Ninja-style relay + WebRTC publisher (no internet needed)
           cargo test --release --test guest_loopback -- --nocapture 2>&1 | tee -a "$RUNNER_TEMP/build.log"
+          # documents (PDFium) and web pages (the runner has Google Chrome)
+          cargo test --release --test document --test web -- --nocapture 2>&1 | tee -a "$RUNNER_TEMP/build.log"
 
       - name: Build release
         run: |
           set -o pipefail
           cargo build --release --target ${{ matrix.target }} 2>&1 | tee -a "$RUNNER_TEMP/build.log"
 
-      - name: Bundle .app with FFmpeg
+      - name: Bundle .app with FFmpeg + PDFium
         run: |
           set -euo pipefail
           APP="dist/Haidangshow Mixer.app"
-          rm -rf dist && mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+          rm -rf dist && mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Frameworks"
           cp target/${{ matrix.target }}/release/haidangshow "$APP/Contents/MacOS/haidangshow"
           cp macos/Info.plist "$APP/Contents/Info.plist"
           cp ../public/icon.icns "$APP/Contents/Resources/icon.icns"
           cp "$RUNNER_TEMP/ffmpeg" "$APP/Contents/Resources/ffmpeg"
-          file "$APP/Contents/Resources/ffmpeg"
+          cp "$HAIDANGSHOW_PDFIUM" "$APP/Contents/Frameworks/libpdfium.dylib"
+          file "$APP/Contents/Resources/ffmpeg" "$APP/Contents/Frameworks/libpdfium.dylib"
           file "$APP/Contents/MacOS/haidangshow"
           codesign --force --deep --sign - "$APP"
           codesign --verify --verbose "$APP"

@@ -4,6 +4,7 @@
 //!   1. LibreOffice (free, every format)
 //!   2. macOS: Keynote / Pages / Numbers
 //!   3. Microsoft PowerPoint / Word / Excel
+//!
 //! Pages are drawn by PDFium (bundled) once, cached as PNG, and shown letterboxed on a fixed canvas.
 //! Animations, transitions and videos inside slides are not kept (each page is a still picture).
 
@@ -203,7 +204,7 @@ fn cache_dir(path: &Path, w: u32, h: u32) -> PathBuf {
     let stamp = meta.as_ref().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0);
     let size = meta.map(|m| m.len()).unwrap_or(0);
     // bump RENDER_VERSION when the page drawing changes, so old caches are not reused
-    const RENDER_VERSION: u32 = 3;
+    const RENDER_VERSION: u32 = 4;
     let key = format!("v{RENDER_VERSION}|{}|{stamp}|{size}|{w}x{h}", path.display());
     cache_root().join(&hex::encode(Sha256::digest(key.as_bytes()))[..20])
 }
@@ -354,12 +355,15 @@ fn prepare(path: &Path, w: u32, h: u32, s: &Shared) -> Result<(), String> {
     *s.status.lock().unwrap() = DocStatus::Rendering { done: 0, total };
     // spreadsheets come out as small tables on big paper: draw larger and cut away the empty margins
     let sheet = kind_of(&extension(&path.to_string_lossy())) == Kind::Sheet;
-    let config = PdfRenderConfig::new().set_maximum_width(w as i32).set_maximum_height(h as i32).render_form_data(true);
     for (i, page) in doc.pages().iter().enumerate() {
         if s.stop.load(Ordering::Relaxed) {
             return Ok(());
         }
         let err = |e: PdfiumError| format!("Lỗi vẽ trang {}: {e}", i + 1);
+        // scale the page (up or down) so it fills the canvas
+        let (pw, ph) = (page.width().value.max(1.0), page.height().value.max(1.0));
+        let k = (w as f32 / pw).min(h as f32 / ph);
+        let config = PdfRenderConfig::new().set_target_width(((pw * k) as i32).clamp(1, w as i32)).set_maximum_height(h as i32).render_form_data(true);
         let mut img = page.render_with_config(&config).and_then(|b| b.as_image()).map_err(err)?.to_rgba8();
         if sheet {
             // find the table on a normal-size picture, then draw the page again big enough for the

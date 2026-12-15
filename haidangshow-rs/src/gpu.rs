@@ -40,6 +40,8 @@ pub struct Plan {
     pub fps: u32,
     /// program recording: the compositor puts each program frame (I420) here
     pub record: Option<FrameSlot>,
+    /// NDI output: same program frames for the NDI sender
+    pub ndi: Option<FrameSlot>,
 }
 
 /// texture views for the window (sRGB views, egui samples them as linear)
@@ -539,9 +541,12 @@ impl Compositor {
         self.draw_program(&mut encoder, &plan);
         self.queue.submit([encoder.finish()]);
 
-        if let Some(slot) = &plan.record {
+        if plan.record.is_some() || plan.ndi.is_some() {
             if let Some(frame) = self.read_program_i420() {
-                *slot.lock().unwrap() = Some(Arc::new(frame));
+                let frame = Arc::new(frame);
+                for slot in plan.record.iter().chain(plan.ndi.iter()) {
+                    *slot.lock().unwrap() = Some(frame.clone());
+                }
             }
         } else {
             let _ = self.device.poll(wgpu::Maintain::Poll);

@@ -13,6 +13,7 @@
 	<key>LSMinimumSystemVersion</key><string>11.0</string>
 	<key>NSHighResolutionCapable</key><true/>
 	<key>NSCameraUsageDescription</key><string>Haidangshow Mixer dùng camera làm nguồn hình.</string>
+	<key>NSAppleEventsUsageDescription</key><string>Haidangshow Mixer mở Keynote / PowerPoint / Word / Excel để chuyển bài thuyết trình sang trang hình.</string>
 	<key>NSMicrophoneUsageDescription</key><string>Haidangshow Mixer dùng micro để thu âm và ghi hình.</string>
 </dict>
 </plist>

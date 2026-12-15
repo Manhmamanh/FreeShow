@@ -29,6 +29,8 @@ futures-util = "0.3"
 hex = "0.4"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 libc = "0.2"
+libloading = "0.8"
+qrcode = { version = "0.14", default-features = false }
 log = "0.4"
 pdfium-render = "0.9"
 pollster = "0.4"

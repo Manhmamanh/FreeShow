@@ -27,6 +27,23 @@ pub struct Frame {
     pub seq: u64,
 }
 
+/// scale an RGBA picture to fit into `cw`x`ch`, centred on black
+pub fn fit_rgba(w: u32, h: u32, rgba: Vec<u8>, cw: u32, ch: u32) -> Option<Vec<u8>> {
+    let img = image::RgbaImage::from_raw(w, h, rgba)?;
+    let k = (cw as f32 / w as f32).min(ch as f32 / h as f32);
+    let (nw, nh) = (((w as f32 * k).round() as u32).clamp(1, cw), ((h as f32 * k).round() as u32).clamp(1, ch));
+    let scaled = if k < 1.0 { image::imageops::thumbnail(&img, nw, nh) } else { image::imageops::resize(&img, nw, nh, image::imageops::FilterType::Triangle) };
+    let mut canvas = vec![0u8; (cw * ch * 4) as usize];
+    canvas.chunks_exact_mut(4).for_each(|p| p[3] = 255);
+    let (ox, oy) = ((cw - nw) / 2, (ch - nh) / 2);
+    for y in 0..nh {
+        let src = &scaled.as_raw()[(y * nw * 4) as usize..][..(nw * 4) as usize];
+        let start = (((oy + y) * cw + ox) * 4) as usize;
+        canvas[start..start + (nw * 4) as usize].copy_from_slice(src);
+    }
+    Some(canvas)
+}
+
 pub fn i420_size(w: u32, h: u32) -> usize {
     (w * h + 2 * (w / 2) * (h / 2)) as usize
 }
@@ -194,6 +211,16 @@ impl FramePusher {
         let frame = Frame { width: self.width, height: self.height, format: PixelFormat::Rgba, data: Arc::new(data), seq };
         self.shared.taps.lock().unwrap().retain(|tx| !matches!(tx.try_send(frame.clone()), Err(crossbeam_channel::TrySendError::Disconnected(_))));
         *self.shared.latest.lock().unwrap() = Some(frame);
+    }
+
+    /// RGBA picture of any size, scaled to fit (black bars) into this source's size
+    pub fn push_rgba_fit(&self, w: u32, h: u32, rgba: Vec<u8>) {
+        if (w, h) == (self.width, self.height) {
+            return self.push_rgba(rgba);
+        }
+        if let Some(out) = fit_rgba(w, h, rgba, self.width, self.height) {
+            self.push_rgba(out);
+        }
     }
 
     /// black picture (guest left)
