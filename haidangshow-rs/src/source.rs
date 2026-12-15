@@ -187,6 +187,15 @@ impl FramePusher {
         *self.shared.latest.lock().unwrap() = Some(frame);
     }
 
+    /// RGBA picture of exactly `width`x`height` (document pages, web pages)
+    pub fn push_rgba(&self, data: Vec<u8>) {
+        debug_assert_eq!(data.len(), (self.width * self.height * 4) as usize);
+        let seq = self.shared.frames.fetch_add(1, Ordering::Relaxed) + 1;
+        let frame = Frame { width: self.width, height: self.height, format: PixelFormat::Rgba, data: Arc::new(data), seq };
+        self.shared.taps.lock().unwrap().retain(|tx| !matches!(tx.try_send(frame.clone()), Err(crossbeam_channel::TrySendError::Disconnected(_))));
+        *self.shared.latest.lock().unwrap() = Some(frame);
+    }
+
     /// black picture (guest left)
     pub fn push_black(&self) {
         let (w, h) = (self.width as usize, self.height as usize);

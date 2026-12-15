@@ -182,7 +182,7 @@ pub struct Guest {
     pub source: Arc<Source>,
 }
 
-fn runtime() -> &'static tokio::runtime::Runtime {
+pub(crate) fn runtime() -> &'static tokio::runtime::Runtime {
     static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
     RT.get_or_init(|| tokio::runtime::Builder::new_multi_thread().worker_threads(2).thread_name("guest-net").enable_all().build().expect("tokio runtime"))
 }
@@ -355,10 +355,10 @@ async fn session(config: &GuestConfig, key: &[u8; 32], hashed: &str, shared: &Ar
     result
 }
 
-type Ws = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+pub(crate) type Ws = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 /// WebSocket to the signaling server, through the HTTPS proxy when one is set (company networks)
-async fn connect_ws(url: &str) -> Result<Ws, String> {
+pub(crate) async fn connect_ws(url: &str) -> Result<Ws, String> {
     let err = |e: String| format!("Không kết nối được máy chủ khách mời: {e}");
     let secure = url.starts_with("wss://");
     let rest = url.split("://").nth(1).ok_or_else(|| err("URL sai".into()))?;

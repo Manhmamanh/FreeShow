@@ -15,6 +15,7 @@ path = "src/main.rs"
 
 [dependencies]
 aes = "0.8"
+base64 = "0.22"
 bytemuck = { version = "1", features = ["derive"] }
 bytes = "1"
 cbc = "0.1"
@@ -29,6 +30,7 @@ hex = "0.4"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 libc = "0.2"
 log = "0.4"
+pdfium-render = "0.9"
 pollster = "0.4"
 rand = "0.8"
 serde = { version = "1", features = ["derive"] }
