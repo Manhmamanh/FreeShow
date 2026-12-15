@@ -19,6 +19,18 @@ Trình chiếu slide và lời bài hát vẫn dùng app Haidangshow cũ.
 | PiP | 4 ô PiP: vị trí, kích thước, viền, bo góc |
 | FX/Key | Chroma key, sáng/tương phản/bão hòa/gamma/hue/nhiệt màu, LUT `.cube` |
 | Màn hình chiếu | Cửa sổ Program riêng; nhấn F hoặc double-click để toàn màn hình |
+| Khách mời | Gọi khách từ xa qua link VDO.Ninja: hình + tiếng vào thẳng Mixer, dùng được PiP/FX/Key/ISO như camera |
+
+## Khách mời (gọi từ xa)
+1. **+ Thêm nguồn → KHÁCH MỜI**: nhập tên khách (tuỳ chọn) → **Tạo link mời**. Link được copy sẵn.
+2. Gửi link cho khách (Zalo/Messenger...). Khách mở bằng Chrome/Safari trên điện thoại hoặc máy tính, cho phép camera + micro. Khách **không cần cài gì**.
+3. Ô nguồn hiện trạng thái: *Chờ khách mở link* → *Khách đang vào…* → **● LIVE**. Khách thoát/reload thì app tự chờ và nhận lại.
+4. Cần gửi lại link: bấm **LINK** trên ô nguồn của khách.
+
+Ghi chú:
+- Dùng máy chủ công cộng của VDO.Ninja (miễn phí, mã nguồn mở) để bắt tay; hình/tiếng đi thẳng giữa máy khách và Mixer (WebRTC), có mã hoá.
+- Link cùng định dạng với app Haidangshow cũ (`https://vdo.ninja/?push=...&webcam`).
+- Mạng 4G/công ty quá chặt có thể không kết nối được (bản này chưa dùng máy chủ TURN). Khi đó cho khách dùng Wi-Fi khác.
 
 ## Phím tắt
 | Phím | Việc |
@@ -30,7 +42,7 @@ Trình chiếu slide và lời bài hát vẫn dùng app Haidangshow cũ.
 | B | FTB (fade to black) |
 
 ## Chưa có (giai đoạn sau)
-- Khách mời qua VDO.Ninja / WebRTC.
+- Máy chủ TURN cho khách ở mạng quá chặt.
 - Replay.
 
 ## Dev
@@ -38,4 +50,6 @@ Trình chiếu slide và lời bài hát vẫn dùng app Haidangshow cũ.
 cargo test --lib
 cargo run --release
 ```
+Thử khách mời không cần giao diện: `cargo run --release --example guest_probe -- <stream_id>` (in trạng thái, số khung hình, mức tiếng; lưu ảnh khung hình).
+
 Có thể chỉ định FFmpeg bằng biến môi trường `HAIDANGSHOW_FFMPEG=/đường/dẫn/ffmpeg`.

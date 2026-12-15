@@ -74,6 +74,8 @@ jobs:
         run: |
           set -o pipefail
           cargo test --release --lib -- --skip gpu:: 2>&1 | tee -a "$RUNNER_TEMP/build.log"
+          # guests: local VDO.Ninja-style relay + WebRTC publisher (no internet needed)
+          cargo test --release --test guest_loopback -- --nocapture 2>&1 | tee -a "$RUNNER_TEMP/build.log"
 
       - name: Build release
         run: |

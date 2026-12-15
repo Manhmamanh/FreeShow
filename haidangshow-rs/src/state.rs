@@ -18,6 +18,8 @@ pub enum InputKind {
     Microphone,
     /// music / sound file (no picture)
     AudioFile,
+    /// remote guest over WebRTC (VDO.Ninja invite link); `source` is the stream id
+    Guest,
 }
 
 impl InputKind {
@@ -33,6 +35,7 @@ impl InputKind {
             InputKind::TestPattern => "Test",
             InputKind::Microphone => "Micro",
             InputKind::AudioFile => "Nhạc",
+            InputKind::Guest => "Khách mời",
         }
     }
 }
@@ -122,7 +125,7 @@ impl Input {
         }
     }
     pub fn has_sound(&self) -> bool {
-        matches!(self.kind, InputKind::Video | InputKind::Microphone | InputKind::AudioFile) || self.linked_mic.is_some()
+        matches!(self.kind, InputKind::Video | InputKind::Microphone | InputKind::AudioFile | InputKind::Guest) || self.linked_mic.is_some()
     }
 }
 

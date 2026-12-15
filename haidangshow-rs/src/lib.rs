@@ -7,6 +7,7 @@ pub mod source;
 pub mod state;
 pub mod layout;
 pub mod gpu;
+pub mod guest;
 pub mod lut;
 pub mod linking;
 pub mod app;

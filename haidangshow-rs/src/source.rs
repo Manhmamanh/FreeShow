@@ -139,6 +139,12 @@ impl Source {
         Ok(Self { shared, child: Some(child), fifo, width: w, height: h })
     }
 
+    /// picture fed from elsewhere (remote guests): frames of exactly `w`x`h` I420 go in through the pusher
+    pub fn pushed(w: u32, h: u32) -> (Self, FramePusher) {
+        let shared = Arc::new(Shared::default());
+        (Self { shared: shared.clone(), child: None, fifo: None, width: w, height: h }, FramePusher { shared, width: w, height: h })
+    }
+
     /// music/sound file (no picture): decoded in real time into `audio`
     pub fn audio_file(path: &str, looping: bool, audio: Arc<Channel>) -> Result<Self, String> {
         let mut cmd = ffmpeg::command().ok_or("Chưa có FFmpeg")?;
@@ -161,6 +167,56 @@ impl Source {
             Some(c) => matches!(c.try_wait(), Ok(None)),
             None => true,
         }
+    }
+}
+
+/// feeds frames into a [`Source::pushed`] source
+#[derive(Clone)]
+pub struct FramePusher {
+    shared: Arc<Shared>,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl FramePusher {
+    pub fn push(&self, data: Vec<u8>) {
+        debug_assert_eq!(data.len(), i420_size(self.width, self.height));
+        let seq = self.shared.frames.fetch_add(1, Ordering::Relaxed) + 1;
+        let frame = Frame { width: self.width, height: self.height, format: PixelFormat::I420, data: Arc::new(data), seq };
+        self.shared.taps.lock().unwrap().retain(|tx| !matches!(tx.try_send(frame.clone()), Err(crossbeam_channel::TrySendError::Disconnected(_))));
+        *self.shared.latest.lock().unwrap() = Some(frame);
+    }
+
+    /// black picture (guest left)
+    pub fn push_black(&self) {
+        let (w, h) = (self.width as usize, self.height as usize);
+        let mut data = vec![16u8; i420_size(self.width, self.height)];
+        data[w * h..].fill(128);
+        self.push(data);
+    }
+
+    pub fn frame_count(&self) -> u64 {
+        self.shared.frames.load(Ordering::Relaxed)
+    }
+
+    /// the source was dropped
+    pub fn is_stopped(&self) -> bool {
+        self.shared.stop.load(Ordering::Relaxed)
+    }
+}
+
+/// raw f32le stereo 48 kHz from `reader` into `channel` until it ends (or `stop` is set)
+pub fn pump_pcm<R: Read>(reader: R, channel: Arc<Channel>, stop: Arc<AtomicBool>) {
+    let mut reader = reader;
+    let mut bytes = vec![0u8; 4 * CHANNELS * 480];
+    let mut samples = Vec::with_capacity(CHANNELS * 480);
+    while !stop.load(Ordering::Relaxed) {
+        if reader.read_exact(&mut bytes).is_err() {
+            break;
+        }
+        samples.clear();
+        samples.extend(bytes.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])));
+        channel.push(&samples);
     }
 }
 

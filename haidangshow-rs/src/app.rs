@@ -4,6 +4,7 @@
 use crate::audio::{self, Engine};
 use crate::ffmpeg::{self, Devices};
 use crate::gpu::{self, Compositor, FrameSlot, Plan, Shared};
+use crate::guest::{self, Guest, GuestConfig, GuestStatus};
 use crate::linking::find_linked_mic;
 use crate::recorder::{self, RecordConfig, Recorder};
 use crate::source::Source;
@@ -46,6 +47,8 @@ struct Running {
     player: Option<Source>,
     /// microphone device attached to this input's audio channel
     mic: Option<String>,
+    /// remote guest connection (VDO.Ninja link)
+    guest: Option<Guest>,
     error: Option<String>,
 }
 
@@ -76,6 +79,7 @@ pub struct App {
     dock: Dock,
     fx_input: Option<u32>,
     path_input: String,
+    guest_name: String,
     message: Option<(String, Instant)>,
     projector: bool,
     levels: HashMap<u32, f32>,
@@ -125,6 +129,7 @@ impl App {
             dock: Dock::None,
             fx_input: None,
             path_input: String::new(),
+            guest_name: String::new(),
             message: None,
             projector: false,
             levels: HashMap::new(),
@@ -224,7 +229,7 @@ impl App {
             let restart = self.running.get(&input.id).is_none_or(|r| r.key != key);
             if restart {
                 self.stop_running(input.id);
-                let mut run = Running { key, picture: None, player: None, mic: None, error: None };
+                let mut run = Running { key, picture: None, player: None, mic: None, guest: None, error: None };
                 let result = match input.kind {
                     InputKind::Image => Source::image(std::path::Path::new(&input.source)).map(|s| run.picture = Some(Arc::new(s))),
                     InputKind::Camera | InputKind::Screen | InputKind::TestPattern => {
@@ -235,6 +240,12 @@ impl App {
                     InputKind::Microphone => self.engine.attach_microphone(&input.source, self.engine.channel(input.id)).map(|_| run.mic = Some(input.source.clone())),
                     InputKind::AudioFile => {
                         self.engine.channel(input.id);
+                        Ok(())
+                    }
+                    InputKind::Guest => {
+                        let g = Guest::start(GuestConfig::new(&input.source, CAMERA_SIZE.0, CAMERA_SIZE.1, fps), self.engine.channel(input.id));
+                        run.picture = Some(g.source.clone());
+                        run.guest = Some(g);
                         Ok(())
                     }
                 };
@@ -408,9 +419,12 @@ impl App {
 
     fn start_iso(&mut self) {
         let folder = self.state.settings.record_folder.clone().map(PathBuf::from).unwrap_or_else(recorder::default_folder).join("ISO");
-        let cams: Vec<(u32, String, bool)> = self.state.inputs.iter().filter(|i| i.kind == InputKind::Camera).map(|i| (i.id, i.name.clone(), i.linked_mic.is_some())).collect();
+        let cams: Vec<(u32, String, bool)> = self.state.inputs.iter().filter(|i| matches!(i.kind, InputKind::Camera | InputKind::Guest))
+            // a guest's sound comes with the picture; a camera has sound only with a linked microphone
+            .map(|i| (i.id, i.name.clone(), i.linked_mic.is_some() || i.kind == InputKind::Guest))
+            .collect();
         if cams.is_empty() {
-            self.toast("Chưa có camera để ghi ISO");
+            self.toast("Chưa có camera / khách mời để ghi ISO");
             return;
         }
         let fps = self.state.settings.fps;
@@ -444,7 +458,7 @@ impl App {
             }
         }
         if started > 0 {
-            self.toast(format!("ISO: đang ghi {started} camera"));
+            self.toast(format!("ISO: đang ghi {started} nguồn (camera/khách)"));
         }
     }
 
@@ -695,6 +709,21 @@ impl App {
                 ui.close_menu();
             }
         });
+        ui.label(RichText::new("KHÁCH MỜI (gọi qua link, như VDO.Ninja)").small().color(MUTED));
+        ui.horizontal(|ui| {
+            ui.add(egui::TextEdit::singleline(&mut self.guest_name).hint_text("Tên khách (tuỳ chọn)").desired_width(150.0));
+            if ui.button("🔗 Tạo link mời").on_hover_text("Tạo nguồn khách mời và copy link. Gửi link cho khách mở trên điện thoại/máy tính.").clicked() {
+                let n = self.state.inputs.iter().filter(|i| i.kind == InputKind::Guest).count() + 1;
+                let name = if self.guest_name.trim().is_empty() { format!("Khách {n}") } else { self.guest_name.trim().to_string() };
+                let id = guest::new_stream_id();
+                let url = guest::invite_url(&id, &name);
+                self.add_input(name.clone(), InputKind::Guest, id);
+                ui.ctx().copy_text(url.clone());
+                self.toast(format!("Đã copy link mời {name}: {url}"));
+                self.guest_name.clear();
+                ui.close_menu();
+            }
+        });
         ui.label(RichText::new("KHÁC").small().color(MUTED));
         ui.horizontal(|ui| {
             for (label, pattern) in [("Test", "testsrc2"), ("Color bars", "smptehdbars")] {
@@ -801,10 +830,17 @@ impl App {
                     ui.set_width(w - 12.0);
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(format!("{}", index + 1)).strong().color(Color32::WHITE));
-                        ui.label(RichText::new(truncate(&input.name, 20)).color(Color32::WHITE));
+                        ui.label(RichText::new(truncate(&input.name, if input.kind == InputKind::Guest { 9 } else { 20 })).color(Color32::WHITE));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui.small_button("×").on_hover_text("Xoá nguồn").clicked() {
                                 self.remove_input(id);
+                            }
+                            if input.kind == InputKind::Guest {
+                                let url = guest::invite_url(&input.source, &input.name);
+                                if ui.small_button("LINK").on_hover_text(format!("Copy link mời khách:\n{url}")).clicked() {
+                                    ui.ctx().copy_text(url);
+                                    self.toast(format!("Đã copy link mời {}", input.name));
+                                }
                             }
                             if input.kind.has_picture() && ui.small_button(if input.fx.is_active() { "FX*" } else { "FX" }).clicked() {
                                 self.fx_input = Some(id);
@@ -835,6 +871,20 @@ impl App {
                             _ => "🎬",
                         };
                         painter.text(rect.center(), egui::Align2::CENTER_CENTER, icon, egui::FontId::proportional(22.0), MUTED);
+                    }
+                }
+                if let Some(g) = self.running.get(&id).and_then(|r| r.guest.as_ref()) {
+                    let status = g.status();
+                    let (text, color) = match &status {
+                        GuestStatus::Live => ("● LIVE".to_string(), PVW),
+                        other => (other.label(), Color32::from_rgb(0xf5, 0xa6, 0x23)),
+                    };
+                    let pos = rect.left_top() + egui::vec2(5.0, 5.0);
+                    let galley = painter.layout_no_wrap(truncate(&text, 34), egui::FontId::proportional(10.0), color);
+                    painter.rect_filled(egui::Rect::from_min_size(pos, galley.size()).expand(3.0), 3.0, Color32::from_black_alpha(170));
+                    painter.galley(pos, galley, color);
+                    if status != GuestStatus::Live {
+                        painter.text(rect.center(), egui::Align2::CENTER_CENTER, "👤", egui::FontId::proportional(22.0), MUTED);
                     }
                 }
                 if let Some(err) = self.running.get(&id).and_then(|r| r.error.clone()) {
