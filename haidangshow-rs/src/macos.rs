@@ -312,6 +312,14 @@ pub fn screen_capture_allowed(_ask: bool) -> bool {
 }
 
 #[cfg(not(target_os = "macos"))]
+/// no display list off macOS; HAIDANGSHOW_TEST_DISPLAYS="x,y,w,h,pw,ph,main;…" fakes one (UI tests)
 pub fn displays() -> Vec<DisplayInfo> {
-    vec![]
+    let Ok(spec) = std::env::var("HAIDANGSHOW_TEST_DISPLAYS") else { return vec![] };
+    spec.split(';')
+        .enumerate()
+        .filter_map(|(n, d)| {
+            let v: Vec<f32> = d.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+            (v.len() == 7).then(|| DisplayInfo { id: n as u32, x: v[0], y: v[1], width: v[2], height: v[3], pixels_wide: v[4] as u32, pixels_high: v[5] as u32, main: v[6] != 0.0 })
+        })
+        .collect()
 }

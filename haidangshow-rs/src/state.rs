@@ -225,6 +225,11 @@ pub struct Settings {
     pub ui_scale: f32,
     /// width of a source tile in points
     pub tile_width: f32,
+    /// LAN remote control (phone, Companion, Stream Deck…)
+    pub remote_enabled: bool,
+    pub remote_port: u16,
+    /// access key carried by every remote request
+    pub remote_key: String,
 }
 
 impl Default for Settings {
@@ -241,6 +246,9 @@ impl Default for Settings {
             ndi_name: "Haidangshow Program".into(),
             ui_scale: 1.0,
             tile_width: 210.0,
+            remote_enabled: false,
+            remote_port: 8090,
+            remote_key: String::new(),
         }
     }
 }
@@ -256,11 +264,14 @@ pub struct MixerState {
     pub master_volume: f32,
     pub settings: Settings,
     pub next_id: u32,
+    /// program graphics: logo, clock, score, lower third, ticker…
+    #[serde(default)]
+    pub overlays: crate::overlay::Overlays,
 }
 
 impl Default for MixerState {
     fn default() -> Self {
-        Self { inputs: vec![], preview: None, program: None, transition: TransitionKind::Fade, transition_ms: 800, pips: Default::default(), master_volume: 1.0, settings: Settings::default(), next_id: 1 }
+        Self { inputs: vec![], preview: None, program: None, transition: TransitionKind::Fade, transition_ms: 800, pips: Default::default(), master_volume: 1.0, settings: Settings::default(), next_id: 1, overlays: Default::default() }
     }
 }
 

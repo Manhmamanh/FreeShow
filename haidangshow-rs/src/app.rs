@@ -16,6 +16,11 @@ use crate::web::{self, WebPage, WebStatus};
 use crate::window::{self, WindowCapture};
 use crate::state::{input_gain, InputKind, MixerState, TransitionKind, TransitionState, PIP_SLOTS};
 use eframe::egui::{self, Color32, CornerRadius, RichText, Sense, Stroke, StrokeKind};
+
+mod live;
+mod mixer;
+mod tiles;
+use live::Live;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -74,6 +79,7 @@ enum Dock {
     Pip,
     Fx,
     Settings,
+    Overlay,
 }
 
 /// a running input: its processes/captures
@@ -176,6 +182,8 @@ pub struct App {
     help_open: bool,
     rename: Option<(u32, String)>,
     url_edit: Option<(u32, String)>,
+    /// graphics, presenter ink, remote control
+    live: Live,
 }
 
 fn state_path() -> PathBuf {
@@ -242,6 +250,7 @@ impl App {
             help_open: false,
             rename: None,
             url_edit: None,
+            live: Live::default(),
         };
         app.refresh_devices();
         if ffmpeg::ffmpeg_path().is_none() {
@@ -259,6 +268,8 @@ impl App {
         let mut bold = vec!["inter-semibold".to_string()];
         bold.extend(fonts.families[&egui::FontFamily::Proportional].iter().cloned());
         fonts.families.insert(egui::FontFamily::Name("bold".into()), bold);
+        // monospace text (shortcuts, clocks) needs Vietnamese accents too
+        fonts.families.entry(egui::FontFamily::Monospace).or_default().push("inter".into());
         ctx.set_fonts(fonts);
 
         let mut v = egui::Visuals::dark();
@@ -547,6 +558,10 @@ impl App {
         if self.transition.is_some() {
             return;
         }
+        if self.live.locked {
+            self.toast("Program đang khoá 🔒 — bấm ổ khoá dưới khung Program để mở");
+            return;
+        }
         let Some(to) = self.state.preview else { return };
         let from = self.state.program.unwrap_or(0);
         if kind == TransitionKind::Cut || self.state.transition_ms == 0 || from == 0 {
@@ -559,6 +574,10 @@ impl App {
 
     fn fade_to_black(&mut self) {
         if self.transition.is_some() {
+            return;
+        }
+        if self.live.locked {
+            self.toast("Program đang khoá 🔒");
             return;
         }
         match self.state.program {
@@ -586,6 +605,9 @@ impl App {
     }
 
     fn on_tbar(&mut self, value: f32) {
+        if self.live.locked {
+            return;
+        }
         self.tbar = value;
         if self.transition.as_ref().is_some_and(|t| t.auto.is_some()) {
             return;
@@ -704,7 +726,8 @@ impl App {
         let mut plan = self.shared.plan.lock().unwrap();
         let record = plan.record.take();
         let ndi = self.ndi_out.as_ref().map(|o| o.slot.clone());
-        *plan = Plan { program: self.state.program, transition: self.transition, pips, fx, width: self.state.settings.width, height: self.state.settings.height, fps: self.state.settings.fps, record, ndi };
+        let (overlays, zoom) = self.live_plan();
+        *plan = Plan { program: self.state.program, transition: self.transition, pips, fx, width: self.state.settings.width, height: self.state.settings.height, fps: self.state.settings.fps, record, ndi, overlays, zoom };
     }
 
     fn update_audio(&mut self) {
@@ -794,12 +817,8 @@ impl App {
         if help {
             self.help_open = !self.help_open;
         }
-        if page != 0 {
-            // the document on air, else the one in preview
-            let is_doc = |id: Option<u32>| id.filter(|id| self.state.input(*id).is_some_and(|i| i.kind == InputKind::Document));
-            if let Some(id) = is_doc(self.state.program).or_else(|| is_doc(self.state.preview)) {
-                self.turn_page(id, page);
-            }
+        if page != 0 && !(self.live.ink.tool == crate::overlay::Tool::Zoom) {
+            self.page_on_air(page);
         }
         if let Some(n) = pressed {
             if let Some(input) = self.state.inputs.get(n).map(|i| i.id) {
@@ -822,7 +841,8 @@ impl App {
 
     // ------------------------------------------------------------------ UI
 
-    fn monitor(&self, ui: &mut egui::Ui, title: &str, color: Color32, texture: Option<egui::TextureId>, aspect: f32, label: &str) {
+    /// a monitor (title bar + picture); returns the picture's rectangle
+    fn monitor(&self, ui: &mut egui::Ui, title: &str, color: Color32, texture: Option<egui::TextureId>, aspect: f32, label: &str) -> egui::Rect {
         let w = ui.available_width();
         let h = w * 9.0 / 16.0;
         let (rect, _) = ui.allocate_exact_size(egui::vec2(w, h + 22.0), Sense::hover());
@@ -833,11 +853,12 @@ impl App {
         painter.text(bar.right_center() - egui::vec2(8.0, 0.0), egui::Align2::RIGHT_CENTER, label, egui::FontId::proportional(12.0), Color32::WHITE);
         let screen = egui::Rect::from_min_size(rect.min + egui::vec2(0.0, 22.0), egui::vec2(w, h));
         painter.rect_filled(screen, 0.0, Color32::BLACK);
+        let pic = fit(screen, aspect);
         if let Some(tex) = texture {
-            let pic = fit(screen, aspect);
             painter.image(tex, pic, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
         }
         painter.rect_stroke(screen, 0.0, Stroke::new(2.0_f32, color), StrokeKind::Inside);
+        pic
     }
 
     fn header(&mut self, ui: &mut egui::Ui) {
@@ -1207,7 +1228,7 @@ impl App {
         for w in self.windows.clone() {
             let spec = window::spec(&w);
             let already = self.state.inputs.iter().any(|i| i.kind == InputKind::Window && i.source.split('|').next() == spec.split('|').next());
-            if Self::add_row(ui, &format!("🪟  {}  ({}×{})", truncate(&w.label(), 48), w.width, w.height), already) {
+            if Self::add_row(ui, &format!("💻  {}  ({}×{})", truncate(&w.label(), 48), w.width, w.height), already) {
                 self.add_input(truncate(if w.title.is_empty() { &w.owner } else { &w.title }, 24), InputKind::Window, spec);
             }
         }
@@ -1256,7 +1277,7 @@ impl App {
 
     fn tab_other(&mut self, ui: &mut egui::Ui) {
         Self::section(ui, "Hình mẫu", "Dùng để thử hệ thống, căn máy chiếu, hoặc làm nền");
-        for (label, pattern, text) in [("Test", "testsrc2", "🧪  Hình test chuyển động"), ("Color bars", "smptehdbars", "🌈  Sọc màu (color bars)"), ("Nền đen", "color", "⬛  Nền đen")] {
+        for (label, pattern, text) in [("Test", "testsrc2", "🌈  Hình test chuyển động"), ("Color bars", "smptehdbars", "📊  Sọc màu (color bars)"), ("Nền đen", "color", "⬛  Nền đen")] {
             if Self::add_row(ui, text, self.has_input(InputKind::TestPattern, pattern)) {
                 self.add_input(label.to_string(), InputKind::TestPattern, pattern.to_string());
             }
@@ -1319,217 +1340,6 @@ impl App {
                         }
                     }
                 }
-            });
-        });
-    }
-
-    fn tiles(&mut self, ui: &mut egui::Ui) {
-        let tile_w = self.state.settings.tile_width.clamp(150.0, 420.0);
-        let per_row = ((ui.available_width() + 6.0) / (tile_w + 6.0)).floor().max(1.0) as usize;
-        let inputs = self.state.inputs.clone();
-        let live = self.state.settings.live_thumbnails;
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            for row in inputs.chunks(per_row) {
-                ui.horizontal(|ui| {
-                    for input in row {
-                        let index = inputs.iter().position(|i| i.id == input.id).unwrap_or(0);
-                        self.tile(ui, input.id, index, tile_w, live);
-                    }
-                });
-            }
-            if inputs.is_empty() {
-                self.welcome(ui);
-            }
-        });
-    }
-
-    /// first start: big buttons for each kind of source
-    fn welcome(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(16.0);
-        ui.vertical_centered(|ui| {
-            ui.label(RichText::new("Bắt đầu: thêm nguồn hình / tiếng").size(18.0).strong().color(Color32::WHITE));
-            ui.label(RichText::new("Hoặc kéo-thả file (video, ảnh, nhạc, PowerPoint, Excel, PDF…) vào cửa sổ này").color(MUTED));
-            ui.add_space(10.0);
-        });
-        let items = [
-            (AddTab::Camera, "📷", "Camera", "Webcam, capture card"),
-            (AddTab::Present, "📊", "Thuyết trình", "PowerPoint, PDF, web"),
-            (AddTab::Guest, "👤", "Khách mời", "Link / mã QR"),
-            (AddTab::File, "🎬", "Video / ảnh", "MP4, MOV, PNG…"),
-            (AddTab::Audio, "🎤", "Âm thanh", "Micro, nhạc"),
-            (AddTab::NdiScreen, "📡", "NDI / màn hình", "Cửa sổ, NDI"),
-        ];
-        let card = egui::vec2(150.0, 96.0);
-        let per_row = ((ui.available_width() + 8.0) / (card.x + 8.0)).floor().clamp(1.0, 6.0) as usize;
-        let total_w = per_row as f32 * (card.x + 8.0) - 8.0;
-        for row in items.chunks(per_row) {
-            ui.horizontal(|ui| {
-                ui.add_space(((ui.available_width() - total_w) / 2.0).max(0.0));
-                for (tab, icon, title, hint) in row {
-                    let (rect, resp) = ui.allocate_exact_size(card, Sense::click());
-                    let hovered = resp.hovered();
-                    let painter = ui.painter_at(rect);
-                    painter.rect(rect, 8.0, if hovered { PANEL2 } else { PANEL }, Stroke::new(1.0_f32, if hovered { ACCENT } else { BORDER }), StrokeKind::Inside);
-                    painter.text(rect.center_top() + egui::vec2(0.0, 28.0), egui::Align2::CENTER_CENTER, *icon, egui::FontId::proportional(26.0), Color32::WHITE);
-                    painter.text(rect.center_top() + egui::vec2(0.0, 60.0), egui::Align2::CENTER_CENTER, *title, egui::FontId::proportional(14.0), Color32::WHITE);
-                    painter.text(rect.center_top() + egui::vec2(0.0, 79.0), egui::Align2::CENTER_CENTER, *hint, egui::FontId::proportional(11.0), MUTED);
-                    if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                        self.open_add(*tab);
-                    }
-                }
-            });
-            ui.add_space(8.0);
-        }
-    }
-
-    fn tile(&mut self, ui: &mut egui::Ui, id: u32, index: usize, w: f32, live: bool) {
-        let Some(input) = self.state.input(id).cloned() else { return };
-        let is_pgm = self.state.program == Some(id);
-        let is_pvw = self.state.preview == Some(id);
-        let in_pip = self.state.active_pip_inputs().contains(&id);
-        let bar_color = if is_pgm { PGM } else if is_pvw { PVW } else { PANEL2 };
-        let h = w * 9.0 / 16.0;
-        egui::Frame::new().fill(PANEL).stroke(Stroke::new(if is_pgm || is_pvw { 2.0_f32 } else { 1.0 }, if is_pgm { PGM } else if is_pvw { PVW } else if in_pip { ACCENT } else { BORDER })).corner_radius(4).show(ui, |ui| {
-            ui.set_width(w);
-            ui.vertical(|ui| {
-                // title bar
-                egui::Frame::new().fill(bar_color).inner_margin(egui::Margin::symmetric(6, 2)).show(ui, |ui| {
-                    ui.set_width(w - 12.0);
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(format!("{}", index + 1)).strong().color(Color32::WHITE));
-                        let room = ((w - 120.0) / 7.5).max(6.0) as usize;
-                        ui.label(RichText::new(truncate(&input.name, room)).color(Color32::WHITE)).on_hover_text(format!("{} · {}\nChuột phải để đổi tên, FX, PiP, xoá…", input.name, input.kind.label()));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("×").on_hover_text("Xoá nguồn").clicked() {
-                                self.remove_input(id);
-                            }
-                            if input.kind == InputKind::Guest && ui.small_button("QR").on_hover_text("Mã QR & link mời khách").clicked() {
-                                self.open_add(AddTab::Guest);
-                            }
-                            if input.kind.has_picture() && ui.small_button(if input.fx.is_active() { "FX*" } else { "FX" }).clicked() {
-                                self.fx_input = Some(id);
-                                self.dock = Dock::Fx;
-                            }
-                            if self.iso.contains_key(&id) {
-                                ui.label(RichText::new("REC").small().color(Color32::WHITE).background_color(PGM));
-                            }
-                        });
-                    });
-                });
-                // picture
-                let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, h), Sense::click());
-                let painter = ui.painter_at(rect);
-                painter.rect_filled(rect, 0.0, Color32::BLACK);
-                let tex = if live { self.textures.get(&id).map(|(t, _)| *t) } else { None };
-                match (tex, input.kind.has_picture()) {
-                    (Some(t), true) => {
-                        let aspect = self.source_size(id).map(|(sw, sh)| sw as f32 / sh.max(1) as f32).unwrap_or(16.0 / 9.0);
-                        painter.image(t, fit(rect, aspect), egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
-                    }
-                    _ => {
-                        let icon = match input.kind {
-                            InputKind::Microphone => "🎤",
-                            InputKind::AudioFile => if self.playing.contains(&id) { "▶ ĐANG PHÁT" } else { "⏸ DỪNG" },
-                            InputKind::Camera => "📷",
-                            InputKind::Screen => "🖥",
-                            InputKind::Document => "📊",
-                            InputKind::Web => "🌐",
-                            InputKind::Window => "🪟",
-                            InputKind::Ndi => "📡",
-                            InputKind::Guest => "👤",
-                            _ => "🎬",
-                        };
-                        painter.text(rect.center(), egui::Align2::CENTER_CENTER, icon, egui::FontId::proportional(22.0), MUTED);
-                    }
-                }
-                if let Some((text, color)) = self.running.get(&id).and_then(|r| r.status()) {
-                    let pos = rect.left_top() + egui::vec2(5.0, 5.0);
-                    let galley = painter.layout(text.clone(), egui::FontId::proportional(10.0), color, w - 14.0);
-                    painter.rect_filled(egui::Rect::from_min_size(pos, galley.size()).expand(3.0), 3.0, Color32::from_black_alpha(190));
-                    painter.galley(pos, galley, color);
-                    if input.kind == InputKind::Guest && color != PVW {
-                        painter.text(rect.center(), egui::Align2::CENTER_CENTER, "👤", egui::FontId::proportional(22.0), MUTED);
-                    }
-                }
-                // document: page number
-                if let Some(d) = self.running.get(&id).and_then(|r| r.doc.as_ref()) {
-                    if d.page_count() > 0 {
-                        let t = format!("{}/{}", input.page.min(d.page_count() as u32 - 1) + 1, d.page_count());
-                        let galley = painter.layout_no_wrap(t, egui::FontId::proportional(11.0), Color32::WHITE);
-                        let pos = rect.right_bottom() - galley.size() - egui::vec2(6.0, 5.0);
-                        painter.rect_filled(egui::Rect::from_min_size(pos, galley.size()).expand(3.0), 3.0, Color32::from_black_alpha(190));
-                        painter.galley(pos, galley, Color32::WHITE);
-                    }
-                }
-                if let Some(err) = self.running.get(&id).and_then(|r| r.error.clone()) {
-                    painter.text(rect.left_bottom() + egui::vec2(4.0, -4.0), egui::Align2::LEFT_BOTTOM, truncate(&err, 40), egui::FontId::proportional(10.0), Color32::from_rgb(0xf5, 0xa6, 0x23));
-                }
-                if resp.clicked() {
-                    self.set_preview(id);
-                }
-                if resp.double_clicked() && input.kind.has_picture() {
-                    self.set_preview(id);
-                    self.take(self.state.transition);
-                }
-                resp.context_menu(|ui| self.tile_menu(ui, &input));
-                // buttons (wrap onto a second line rather than widening the tile)
-                ui.allocate_ui_with_layout(egui::vec2(w, 0.0), egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true), |ui| {
-                    ui.set_max_width(w);
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    if input.kind.has_picture() {
-                        for slot in 0..PIP_SLOTS {
-                            let state = self.state.pips[slot].as_ref().filter(|p| p.input_id == id).map(|p| p.enabled);
-                            let fill = match state {
-                                Some(true) => PGM,
-                                Some(false) => PANEL2,
-                                None => BG,
-                            };
-                            if ui.add(egui::Button::new(RichText::new(format!("{}", slot + 1)).small()).fill(fill)).on_hover_text(format!("PiP {}", slot + 1)).clicked() {
-                                self.state.toggle_pip_slot(slot, id);
-                            }
-                        }
-                        if ui.small_button("GO").on_hover_text("Chuyển lên Program").clicked() {
-                            self.set_preview(id);
-                            self.take(self.state.transition);
-                        }
-                        if ui.small_button("CUT").clicked() {
-                            self.set_preview(id);
-                            self.take(TransitionKind::Cut);
-                        }
-                    } else if input.kind == InputKind::AudioFile {
-                        let playing = self.playing.contains(&id);
-                        if ui.small_button(if playing { "⏸ PAUSE" } else { "▶ PLAY" }).clicked() {
-                            self.toggle_play(id);
-                        }
-                    }
-                    if input.kind == InputKind::Document {
-                        if ui.small_button("◀").on_hover_text("Trang trước (←)").clicked() {
-                            self.turn_page(id, -1);
-                        }
-                        if ui.small_button("▶").on_hover_text("Trang sau (→)").clicked() {
-                            self.turn_page(id, 1);
-                        }
-                    }
-                    if let Some(page) = self.running.get(&id).and_then(|r| r.web.as_ref()) {
-                        if ui.small_button("⟳").on_hover_text("Tải lại trang").clicked() {
-                            page.reload();
-                        }
-                        if ui.small_button("▲").on_hover_text("Cuộn lên").clicked() {
-                            page.scroll(-400.0);
-                        }
-                        if ui.small_button("▼").on_hover_text("Cuộn xuống").clicked() {
-                            page.scroll(400.0);
-                        }
-                    }
-                    if input.kind == InputKind::Video || input.kind == InputKind::AudioFile {
-                        let mut looping = input.loop_video;
-                        if ui.toggle_value(&mut looping, "LOOP").changed() {
-                            if let Some(i) = self.state.input_mut(id) {
-                                i.loop_video = looping;
-                            }
-                        }
-                    }
-                });
             });
         });
     }
@@ -1662,86 +1472,6 @@ impl App {
         }
     }
 
-    fn audio_panel(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("AUDIO MIXER").small().strong().color(MUTED));
-        let inputs: Vec<_> = self.state.inputs.iter().filter(|i| i.has_sound()).cloned().collect();
-        egui::ScrollArea::horizontal().auto_shrink([false, true]).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                for input in inputs {
-                    self.strip(ui, &input);
-                }
-                // master
-                egui::Frame::new().fill(PANEL2).stroke(Stroke::new(1.0_f32, ACCENT)).corner_radius(4).inner_margin(4).show(ui, |ui| {
-                    ui.set_width(62.0);
-                    ui.vertical_centered(|ui| {
-                        ui.label(RichText::new("MASTER").small().strong());
-                        ui.horizontal(|ui| {
-                            vertical_meter(ui, self.master_level, 150.0);
-                            ui.add(egui::Slider::new(&mut self.state.master_volume, 0.0..=1.5).vertical().show_value(false));
-                        });
-                        ui.label(RichText::new(format!("{:.1}", audio::to_db(self.state.master_volume))).small().color(MUTED));
-                    });
-                });
-            });
-        });
-    }
-
-    fn strip(&mut self, ui: &mut egui::Ui, input: &crate::state::Input) {
-        let id = input.id;
-        let on_air = self.state.program == Some(id) || self.state.active_pip_inputs().contains(&id);
-        let duplicate = input.kind == InputKind::Microphone && self.state.inputs.iter().any(|c| c.kind == InputKind::Camera && c.linked_mic.as_deref() == Some(&input.source));
-        egui::Frame::new().fill(PANEL2).stroke(Stroke::new(1.0_f32, if duplicate { Color32::from_rgb(0xf5, 0xa6, 0x23) } else if on_air { PGM } else { BORDER })).corner_radius(4).inner_margin(4).show(ui, |ui| {
-            ui.set_width(62.0);
-            ui.vertical_centered(|ui| {
-                ui.label(RichText::new(truncate(&input.name, 9)).small()).on_hover_text(&input.name);
-                if duplicate {
-                    ui.label(RichText::new("⚠ trùng").small().color(Color32::from_rgb(0xf5, 0xa6, 0x23))).on_hover_text("Micro này đã ghép với một camera: tắt (M) một trong hai để không bị tiếng đôi");
-                }
-                let mut volume = input.volume;
-                ui.horizontal(|ui| {
-                    vertical_meter(ui, self.levels.get(&id).copied().unwrap_or(0.0), 150.0);
-                    if ui.add(egui::Slider::new(&mut volume, 0.0..=1.5).vertical().show_value(false)).double_clicked() {
-                        volume = 1.0;
-                    }
-                });
-                ui.label(RichText::new(format!("{:.1}", audio::to_db(volume))).small().color(MUTED));
-                let mut muted = input.muted;
-                let mut afv = input.audio_follow;
-                ui.horizontal(|ui| {
-                    ui.toggle_value(&mut muted, RichText::new("M").small()).on_hover_text("Tắt tiếng");
-                    if input.kind.has_picture() {
-                        ui.toggle_value(&mut afv, RichText::new("A").small()).on_hover_text("Audio theo hình: chỉ có tiếng khi lên sóng");
-                    } else {
-                        ui.label(RichText::new("ON").small().color(PVW)).on_hover_text("Luôn có tiếng (không có hình)");
-                    }
-                });
-                if input.kind == InputKind::Camera {
-                    let current = input.linked_mic.clone().unwrap_or_else(|| "— không —".into());
-                    egui::ComboBox::from_id_salt(("mic", id)).width(56.0).selected_text("🎤").show_ui(ui, |ui| {
-                        ui.label(RichText::new(format!("Đang: {current}")).small());
-                        if ui.selectable_label(input.linked_mic.is_none(), "— không micro —").clicked() {
-                            if let Some(i) = self.state.input_mut(id) {
-                                i.linked_mic = None;
-                            }
-                        }
-                        for m in self.mics.clone() {
-                            if ui.selectable_label(input.linked_mic.as_deref() == Some(&m), &m).clicked() {
-                                if let Some(i) = self.state.input_mut(id) {
-                                    i.linked_mic = Some(m.clone());
-                                }
-                            }
-                        }
-                    });
-                }
-                if let Some(i) = self.state.input_mut(id) {
-                    i.volume = volume;
-                    i.muted = muted;
-                    i.audio_follow = afv;
-                }
-            });
-        });
-    }
-
     fn dock_panel(&mut self, ui: &mut egui::Ui) {
         match self.dock {
             Dock::None => {}
@@ -1863,6 +1593,7 @@ impl App {
                     });
                 });
             }
+            Dock::Overlay => self.overlay_dock(ui),
             Dock::Settings => {
                 let s = &mut self.state.settings;
                 ui.horizontal(|ui| {
@@ -1918,26 +1649,24 @@ impl App {
                 self.identify_until = Some(Instant::now() + Duration::from_secs(4));
             }
         });
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Program xuất ra:");
-            let current = self.state.settings.output_display;
-            if ui.selectable_label(current.is_none(), "Cửa sổ thường (tự kéo)").clicked() {
-                self.state.settings.output_display = None;
-            }
-            for d in self.displays.clone() {
-                if ui.selectable_label(current == Some(d.number as u32), d.label()).on_hover_text(format!("Toàn màn hình trên màn hình {}; vị trí {}, {}", d.number, d.info.x, d.info.y)).clicked() {
-                    self.state.settings.output_display = Some(d.number as u32);
-                    self.projector = true;
+        ui.horizontal_top(|ui| {
+            self.display_map(ui);
+            ui.vertical(|ui| {
+                let current = self.state.settings.output_display;
+                if ui.add(egui::Button::new("💻  Cửa sổ thường (tự kéo)").selected(current.is_none())).on_hover_text("Cửa sổ Program có khung, kéo sang màn hình nào cũng được; F = toàn màn hình").clicked() {
+                    self.state.settings.output_display = None;
                 }
-            }
-            if self.displays.is_empty() {
-                ui.label(RichText::new("(không đọc được danh sách màn hình trên hệ này: mở cửa sổ chiếu rồi kéo sang máy chiếu, bấm F)").small().color(MUTED));
-            }
-            if let Some(n) = current {
-                if self.output_display().is_none() {
-                    ui.label(RichText::new(format!("⚠ Màn hình {n} chưa cắm: đang dùng cửa sổ thường")).color(WARN));
+                let state = if self.projector { ("● Đang xuất Program", PVW) } else { ("○ Chưa xuất", MUTED) };
+                ui.label(RichText::new(state.0).color(state.1));
+                if ui.button(if self.projector { "⏹ Tắt màn hình chiếu" } else { "⏏ Bật màn hình chiếu" }).clicked() {
+                    self.projector = !self.projector;
                 }
-            }
+                if let Some(n) = current {
+                    if self.output_display().is_none() {
+                        ui.label(RichText::new(format!("⚠ Màn hình {n} chưa cắm:\nđang dùng cửa sổ thường")).color(WARN));
+                    }
+                }
+            });
         });
         ui.horizontal(|ui| {
             let s = &mut self.state.settings;
@@ -1983,6 +1712,52 @@ impl App {
         self.help_open = open;
     }
 
+    /// displays drawn where they really are; click one to send the program there
+    fn display_map(&mut self, ui: &mut egui::Ui) {
+        if self.displays.is_empty() {
+            ui.label(RichText::new("Không đọc được danh sách màn hình trên hệ này.\nMở cửa sổ chiếu rồi kéo sang máy chiếu, bấm F.").small().color(MUTED));
+            return;
+        }
+        let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        for d in &self.displays {
+            x0 = x0.min(d.info.x);
+            y0 = y0.min(d.info.y);
+            x1 = x1.max(d.info.x + d.info.width);
+            y1 = y1.max(d.info.y + d.info.height);
+        }
+        let area = egui::vec2(440.0, 170.0);
+        let k = (area.x / (x1 - x0).max(1.0)).min(area.y / (y1 - y0).max(1.0));
+        let used = egui::vec2((x1 - x0) * k, (y1 - y0) * k);
+        let (rect, _) = ui.allocate_exact_size(area, Sense::hover());
+        ui.painter().rect_filled(rect, 8.0, BG);
+        let origin = rect.min + (area - used) / 2.0;
+        let current = self.state.settings.output_display;
+        for d in self.displays.clone() {
+            let r = egui::Rect::from_min_size(origin + egui::vec2((d.info.x - x0) * k, (d.info.y - y0) * k), egui::vec2(d.info.width * k, d.info.height * k)).shrink(3.0);
+            let resp = ui.interact(r, egui::Id::new(("display", d.number)), Sense::click());
+            let chosen = current == Some(d.number as u32);
+            let fill = if chosen { ACCENT } else if resp.hovered() { Color32::from_rgb(0x24, 0x34, 0x54) } else { PANEL2 };
+            let p = ui.painter();
+            p.rect(r, 6.0, fill, Stroke::new(if chosen { 2.5_f32 } else { 1.0 }, if chosen { Color32::WHITE } else { BORDER }), StrokeKind::Inside);
+            let big = (r.height() * 0.42).clamp(16.0, 54.0);
+            p.text(r.center() - egui::vec2(0.0, big * 0.25), egui::Align2::CENTER_CENTER, d.number.to_string(), egui::FontId::proportional(big), Color32::WHITE);
+            p.text(r.center_bottom() - egui::vec2(0.0, 12.0), egui::Align2::CENTER_CENTER, format!("{}×{}", d.info.pixels_wide, d.info.pixels_high), egui::FontId::proportional(11.0), if chosen { Color32::WHITE } else { MUTED });
+            if d.info.main {
+                let g = p.layout_no_wrap("chính".into(), egui::FontId::proportional(10.0), Color32::WHITE);
+                let pos = r.left_top() + egui::vec2(6.0, 5.0);
+                p.rect_filled(egui::Rect::from_min_size(pos, g.size()).expand(2.5), 3.0, PVW);
+                p.galley(pos, g, Color32::WHITE);
+            }
+            if chosen {
+                p.text(r.right_top() + egui::vec2(-6.0, 6.0), egui::Align2::RIGHT_TOP, "▶ PROGRAM", egui::FontId::proportional(10.0), Color32::WHITE);
+            }
+            if resp.on_hover_text(format!("{}\nBấm để xuất Program toàn màn hình lên đây", d.label())).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                self.state.settings.output_display = Some(d.number as u32);
+                self.projector = true;
+            }
+        }
+    }
+
     /// big number on each display for a few seconds
     fn identify_displays(&mut self, ctx: &egui::Context) {
         let Some(until) = self.identify_until else { return };
@@ -1990,17 +1765,23 @@ impl App {
             self.identify_until = None;
             return;
         }
+        let chosen = self.state.settings.output_display;
         for d in self.displays.clone() {
-            let size = egui::vec2(320.0, 220.0);
+            let size = egui::vec2((d.info.width * 0.45).clamp(360.0, 720.0), (d.info.height * 0.45).clamp(260.0, 460.0));
             let pos = egui::pos2(d.info.x + (d.info.width - size.x) / 2.0, d.info.y + (d.info.height - size.y) / 2.0);
+            let is_out = chosen == Some(d.number as u32);
             ctx.show_viewport_immediate(
                 egui::ViewportId::from_hash_of(("identify", d.number)),
                 egui::ViewportBuilder::default().with_title(format!("Màn hình {}", d.number)).with_position(pos).with_inner_size(size).with_decorations(false).with_always_on_top().with_resizable(false),
                 |ctx, _| {
-                    egui::CentralPanel::default().frame(egui::Frame::new().fill(ACCENT)).show(ctx, |ui| {
+                    egui::CentralPanel::default().frame(egui::Frame::new().fill(if is_out { PGM } else { ACCENT })).show(ctx, |ui| {
                         let r = ui.max_rect();
-                        ui.painter().text(r.center() - egui::vec2(0.0, 14.0), egui::Align2::CENTER_CENTER, d.number.to_string(), egui::FontId::proportional(110.0), Color32::WHITE);
-                        ui.painter().text(r.center_bottom() - egui::vec2(0.0, 22.0), egui::Align2::CENTER_CENTER, format!("{}×{}", d.info.pixels_wide, d.info.pixels_high), egui::FontId::proportional(16.0), Color32::WHITE);
+                        let p = ui.painter();
+                        p.rect_stroke(r.shrink(6.0), 12.0, Stroke::new(4.0_f32, Color32::WHITE), StrokeKind::Inside);
+                        p.text(r.center_top() + egui::vec2(0.0, 34.0), egui::Align2::CENTER_CENTER, "MÀN HÌNH", egui::FontId::proportional(24.0), Color32::WHITE);
+                        p.text(r.center() + egui::vec2(0.0, 4.0), egui::Align2::CENTER_CENTER, d.number.to_string(), egui::FontId::proportional((size.y * 0.5).min(240.0)), Color32::WHITE);
+                        let sub = format!("{}×{}{}{}", d.info.pixels_wide, d.info.pixels_high, if d.info.main { " · màn hình chính" } else { "" }, if is_out { " · ĐANG XUẤT PROGRAM" } else { "" });
+                        p.text(r.center_bottom() - egui::vec2(0.0, 30.0), egui::Align2::CENTER_CENTER, sub, egui::FontId::proportional(18.0), Color32::WHITE);
                     });
                 },
             );
@@ -2026,6 +1807,7 @@ impl App {
     fn footer(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             for (dock, label, tip) in [
+                (Dock::Overlay, "✨ Lớp phủ", "Logo, giờ, lịch âm, thời tiết, tỷ số, tên khách, chữ chạy, đồng hồ, điều khiển từ xa"),
                 (Dock::Record, "⏺ Ghi hình", "Thư mục lưu, bitrate"),
                 (Dock::Pip, "🔲 PiP / Layout", "Hình trong hình: vị trí, cỡ, viền"),
                 (Dock::Fx, "🎨 FX / Key", "Tách nền xanh, chỉnh màu, LUT"),
@@ -2066,18 +1848,24 @@ impl App {
             ),
             None => (egui::ViewportId::from_hash_of("projector"), egui::ViewportBuilder::default().with_title("Haidangshow – Program").with_inner_size([960.0, 540.0])),
         };
+        let inking = self.live.ink.tool != crate::overlay::Tool::Off;
         ctx.show_viewport_immediate(vid, builder, |ctx, _| {
             egui::CentralPanel::default().frame(egui::Frame::new().fill(Color32::BLACK)).show(ctx, |ui| {
                 let rect = ui.max_rect();
+                let pic = fit(rect, aspect);
                 if let Some(t) = tex {
-                    ui.painter().image(t, fit(rect, aspect), egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+                    ui.painter().image(t, pic, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+                }
+                if inking {
+                    let resp = ui.interact(pic, egui::Id::new("projector-ink"), Sense::click_and_drag());
+                    self.ink_input(ui, &resp, pic);
                 }
             });
-            if ctx.input(|i| i.key_pressed(egui::Key::F) || i.pointer.button_double_clicked(egui::PointerButton::Primary)) {
+            if ctx.input(|i| i.key_pressed(egui::Key::F) || (!inking && i.pointer.button_double_clicked(egui::PointerButton::Primary))) {
                 let full = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!full));
             }
-            if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            if !inking && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
             }
             if ctx.input(|i| i.viewport().close_requested()) {
@@ -2130,15 +1918,6 @@ fn level_bar(ui: &mut egui::Ui, peak: f32, width: f32) {
     ui.painter().rect_filled(egui::Rect::from_min_size(rect.min, egui::vec2(width * frac, 8.0)), 2.0, level_color(db));
 }
 
-fn vertical_meter(ui: &mut egui::Ui, peak: f32, height: f32) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(7.0, height), Sense::hover());
-    let db = audio::to_db(peak);
-    let frac = ((db + 60.0) / 60.0).clamp(0.0, 1.0);
-    ui.painter().rect_filled(rect, 2.0, BG);
-    let fill = egui::Rect::from_min_max(egui::pos2(rect.left(), rect.bottom() - rect.height() * frac), rect.max);
-    ui.painter().rect_filled(fill, 2.0, level_color(db));
-}
-
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         if (ctx.zoom_factor() - self.state.settings.ui_scale.clamp(0.7, 1.6)).abs() > 0.001 {
@@ -2148,6 +1927,8 @@ impl eframe::App for App {
         self.sync_ndi_output();
         self.update_transition();
         self.keyboard(ctx);
+        self.tool_keys(ctx);
+        self.sync_live();
         self.update_audio();
         self.push_plan();
         self.sync_textures(frame);
@@ -2167,7 +1948,7 @@ impl eframe::App for App {
         if self.dock != Dock::None {
             egui::TopBottomPanel::bottom("dock").resizable(true).frame(egui::Frame::new().fill(PANEL).inner_margin(10)).show(ctx, |ui| self.dock_panel(ui));
         }
-        egui::SidePanel::right("audio").resizable(true).default_width(300.0).frame(egui::Frame::new().fill(PANEL).inner_margin(8)).show(ctx, |ui| self.audio_panel(ui));
+        egui::SidePanel::right("audio").resizable(true).default_width(270.0).min_width(180.0).frame(egui::Frame::new().fill(PANEL).inner_margin(8)).show(ctx, |ui| self.audio_panel(ui));
         egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(8)).show(ctx, |ui| {
             let total = ui.available_width();
             let col = 170.0;
@@ -2191,7 +1972,13 @@ impl eframe::App for App {
                 let pgm_tex = self.program_texture.map(|(t, _)| t);
                 ui.vertical(|ui| {
                     ui.set_width(mon);
-                    self.monitor(ui, "PROGRAM", PGM, pgm_tex, aspect, &pgm_name);
+                    let title = if self.live.locked { "PROGRAM  🔒" } else { "PROGRAM" };
+                    let pic = self.monitor(ui, title, PGM, pgm_tex, aspect, &pgm_name);
+                    if self.live.ink.tool != crate::overlay::Tool::Off {
+                        let resp = ui.interact(pic, egui::Id::new("program-ink"), Sense::click_and_drag());
+                        self.ink_input(ui, &resp, pic);
+                    }
+                    self.program_toolbar(ui);
                 });
             });
             ui.add_space(6.0);

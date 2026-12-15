@@ -18,6 +18,11 @@ pub struct Layer {
 }
 
 impl Layer {
+    /// a transparent picture covering the whole output
+    pub fn overlay(input: u32) -> Self {
+        Self::full(input, [0.0, 0.0, 1.0, 1.0])
+    }
+
     fn full(input: u32, rect: [f32; 4]) -> Self {
         Self { input, rect, uv: [0.0, 0.0, 1.0, 1.0], opacity: 1.0, border: 0.0, radius: 0.0, border_color: [1.0; 3], clip_left: 0.0 }
     }
@@ -58,6 +63,16 @@ fn scaled(r: [f32; 4], s: f32) -> [f32; 4] {
     let hw = (r[2] - r[0]) / 2.0 * s;
     let hh = (r[3] - r[1]) / 2.0 * s;
     [cx - hw, cy - hh, cx + hw, cy + hh]
+}
+
+/// show only `view` (x0, y0, x1, y1 of the output, 0..1) blown up to the whole output
+pub fn zoom_layers(layers: &mut [Layer], view: [f32; 4]) {
+    let (vw, vh) = ((view[2] - view[0]).max(0.01), (view[3] - view[1]).max(0.01));
+    for l in layers {
+        l.rect = [(l.rect[0] - view[0]) / vw, (l.rect[1] - view[1]) / vh, (l.rect[2] - view[0]) / vw, (l.rect[3] - view[1]) / vh];
+        l.border /= vw;
+        l.radius /= vw;
+    }
 }
 
 /// layers of the program output, bottom to top

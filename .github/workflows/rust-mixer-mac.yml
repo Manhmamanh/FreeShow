@@ -1,11 +1,13 @@
 name: Haidangshow Mixer (Rust) macOS build
 
 # Builds the native Rust mixer (haidangshow-rs) as an ad-hoc signed .app inside a .dmg,
-# with a static FFmpeg bundled in Contents/Resources. Attached to the "rust-mixer-latest" pre-release.
+# with a static FFmpeg bundled in Contents/Resources. Attached to the "rust-mixer-latest" pre-release
+# only from feature/rust-mixer; build/* branches produce the .dmg as a workflow artifact only.
 on:
   push:
     branches:
       - "feature/rust-mixer"
+      - "build/rust-mixer-*"
     paths:
       - "haidangshow-rs/**"
       - ".github/workflows/rust-mixer-mac.yml"
@@ -37,10 +39,13 @@ jobs:
             runner: macos-15-intel
             target: aarch64-apple-darwin
             native: false
+            publish: true
+          # x64: tests only for now (no .dmg published)
           - arch: x64
             runner: macos-15-intel
             target: x86_64-apple-darwin
             native: true
+            publish: false
     defaults:
       run:
         working-directory: haidangshow-rs
@@ -90,11 +95,13 @@ jobs:
           cargo test --release --test document --test web -- --nocapture 2>&1 | tee -a "$RUNNER_TEMP/build.log"
 
       - name: Build release
+        if: matrix.publish
         run: |
           set -o pipefail
           cargo build --release --target ${{ matrix.target }} 2>&1 | tee -a "$RUNNER_TEMP/build.log"
 
       - name: Bundle .app with FFmpeg + PDFium
+        if: matrix.publish
         run: |
           set -euo pipefail
           APP="dist/Haidangshow Mixer.app"
@@ -113,6 +120,7 @@ jobs:
           ls -la *.dmg
 
       - uses: actions/upload-artifact@v4
+        if: matrix.publish
         with:
           name: HaidangshowMixer-macOS-${{ matrix.arch }}
           path: haidangshow-rs/HaidangshowMixer-${{ matrix.arch }}.dmg
@@ -120,6 +128,7 @@ jobs:
           retention-days: 14
 
       - name: Attach .dmg to the rust-mixer-latest pre-release
+        if: matrix.publish && github.ref == 'refs/heads/feature/rust-mixer'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

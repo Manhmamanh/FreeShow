@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 pub const PRESENTATION_EXTENSIONS: &[&str] = &["ppt", "pptx", "key", "odp", "pps", "ppsx"];
 pub const DOCUMENT_EXTENSIONS: &[&str] = &["doc", "docx", "rtf", "odt", "pages", "txt"];
-pub const SHEET_EXTENSIONS: &[&str] = &["xls", "xlsx", "csv", "numbers", "ods"];
+pub const SHEET_EXTENSIONS: &[&str] = &["xls", "xlsx", "xlsm", "xlsb", "csv", "tsv", "numbers", "ods"];
 
 pub fn is_document(path: &str) -> bool {
     let ext = extension(path);
@@ -204,7 +204,7 @@ fn cache_dir(path: &Path, w: u32, h: u32) -> PathBuf {
     let stamp = meta.as_ref().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0);
     let size = meta.map(|m| m.len()).unwrap_or(0);
     // bump RENDER_VERSION when the page drawing changes, so old caches are not reused
-    const RENDER_VERSION: u32 = 4;
+    const RENDER_VERSION: u32 = 5;
     let key = format!("v{RENDER_VERSION}|{}|{stamp}|{size}|{w}x{h}", path.display());
     cache_root().join(&hex::encode(Sha256::digest(key.as_bytes()))[..20])
 }
@@ -344,7 +344,36 @@ fn prepare(path: &Path, w: u32, h: u32, s: &Shared) -> Result<(), String> {
         }
     }
 
-    let pdf = if extension(&path.to_string_lossy()) == "pdf" { path.to_path_buf() } else { convert_to_pdf(path, &dir)? };
+    // spreadsheets: drawn directly (fast, no Office needed); other formats or unreadable files
+    // go through the PDF conversion below
+    let ext = extension(&path.to_string_lossy());
+    if crate::sheet::is_sheet(&ext) {
+        *s.status.lock().unwrap() = DocStatus::Rendering { done: 0, total: 0 };
+        match crate::sheet::render(path, w, h) {
+            Ok(pages) => {
+                let total = pages.len();
+                s.total.store(total, Ordering::Relaxed);
+                for (i, img) in pages.iter().enumerate() {
+                    if s.stop.load(Ordering::Relaxed) {
+                        return Ok(());
+                    }
+                    let file = page_file(i);
+                    save_png_fast(img, &file)?;
+                    s.pages.lock().unwrap().push(file);
+                    *s.status.lock().unwrap() = DocStatus::Rendering { done: i + 1, total };
+                    s.notify();
+                }
+                std::fs::write(dir.join("pages.txt"), total.to_string()).map_err(|e| e.to_string())?;
+                *s.status.lock().unwrap() = DocStatus::Ready;
+                s.notify();
+                return Ok(());
+            }
+            Err(e) if ext == "csv" || ext == "tsv" => return Err(e),
+            Err(e) => log::warn!("sheet: {e}, trying PDF conversion"),
+        }
+        *s.status.lock().unwrap() = DocStatus::Converting;
+    }
+    let pdf = if ext == "pdf" { path.to_path_buf() } else { convert_to_pdf(path, &dir)? };
     let pdfium = pdfium()?;
     let doc = pdfium.load_pdf_from_file(&pdf, None).map_err(|e| format!("Không đọc được PDF: {e}"))?;
     let total = doc.pages().len() as usize;

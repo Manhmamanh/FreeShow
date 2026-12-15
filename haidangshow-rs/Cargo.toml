@@ -30,6 +30,11 @@ hex = "0.4"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 libc = "0.2"
 libloading = "0.8"
+calamine = { version = "0.40", features = ["chrono"] }
+ab_glyph = "0.2"
+tiny-skia = "0.11"
+ureq = "2"
+chrono = { version = "0.4", default-features = false }
 qrcode = { version = "0.14", default-features = false }
 log = "0.4"
 pdfium-render = "0.9"

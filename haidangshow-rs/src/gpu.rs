@@ -42,6 +42,10 @@ pub struct Plan {
     pub record: Option<FrameSlot>,
     /// NDI output: same program frames for the NDI sender
     pub ndi: Option<FrameSlot>,
+    /// full-frame transparent pictures laid over everything (graphics, presenter ink)
+    pub overlays: Vec<u32>,
+    /// presenter zoom: the part of the program shown (x0, y0, x1, y1, 0..1)
+    pub zoom: Option<[f32; 4]>,
 }
 
 /// texture views for the window (sRGB views, egui samples them as linear)
@@ -447,7 +451,15 @@ impl Compositor {
             }
         }
         let sizes: HashMap<u32, (u32, u32)> = self.sources.iter().filter(|(_, g)| g.seq > 0).map(|(id, g)| (*id, (g.width, g.height))).collect();
-        let layers: Vec<Layer> = program_layers(plan.program, transition.as_ref(), &plan.pips, |id| sizes.get(&id).copied(), (w, h));
+        let mut layers: Vec<Layer> = program_layers(plan.program, transition.as_ref(), &plan.pips, |id| sizes.get(&id).copied(), (w, h));
+        if let Some(z) = plan.zoom {
+            crate::layout::zoom_layers(&mut layers, z);
+        }
+        for id in &plan.overlays {
+            if sizes.contains_key(id) {
+                layers.push(Layer::overlay(*id));
+            }
+        }
         let layers = &layers[..layers.len().min(MAX_DRAWS as usize)];
 
         for (i, l) in layers.iter().enumerate() {

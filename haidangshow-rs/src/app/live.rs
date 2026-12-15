@@ -1,0 +1,940 @@
+//! Live graphics and presenter tools in the main window: the Program toolbar (pages, auto play,
+//! lock, transition, tools, output), the presenter ink (pointer, laser, spotlight, zoom, pen,
+//! highlighter, chalk), the "Lớp phủ" dock and the LAN remote.
+
+use super::{App, Dock, ACCENT, BG, BORDER, MUTED, PANEL, PANEL2, PGM, PVW, TEXT, WARN};
+use crate::gpu::now_secs;
+use crate::overlay::{self, Board, Corner, Ink, InkStroke, OverlayRenderer, Scene, TimerMode, TimerRun, Tool, Weather, OVERLAY_ID};
+use crate::remote::{self, Command, Remote};
+use crate::state::{InputKind, TransitionKind};
+use eframe::egui::{self, Color32, RichText, Sense, Stroke, StrokeKind};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+const INK_COLORS: [([u8; 3], &str); 8] = [
+    ([0xe5, 0x29, 0x3f], "Đỏ"),
+    ([0xf3, 0x70, 0x21], "Cam"),
+    ([0xff, 0xd6, 0x00], "Vàng"),
+    ([0x1f, 0xae, 0x5c], "Xanh lá"),
+    ([0x2f, 0x80, 0xed], "Xanh dương"),
+    ([0x00, 0x3a, 0x70], "Xanh đậm"),
+    ([0xff, 0xff, 0xff], "Trắng"),
+    ([0x10, 0x10, 0x10], "Đen"),
+];
+
+#[derive(Default)]
+pub(super) struct WeatherSlot {
+    city: String,
+    result: Option<Result<Weather, String>>,
+    at: Option<Instant>,
+    busy: bool,
+}
+
+pub(super) struct Live {
+    overlay: Option<OverlayRenderer>,
+    pub(super) timer: TimerRun,
+    weather: Arc<Mutex<WeatherSlot>>,
+    pub(super) ink: Ink,
+    ink_color: [u8; 3],
+    ink_width: f32,
+    stroking: bool,
+    /// presenter zoom: x0, y0, scale (1 = whole picture)
+    zoom: Option<[f32; 3]>,
+    pub(super) tools_open: bool,
+    pub(super) locked: bool,
+    remote: Option<Remote>,
+    remote_key: String,
+    remote_error: Option<(String, Instant)>,
+    state_json_at: Instant,
+    dur_input: String,
+    /// audio meters: peak hold (dB, since)
+    pub(super) holds: std::collections::HashMap<u32, (f32, f64)>,
+    /// source groups folded away / shown alone
+    pub(super) collapsed: std::collections::HashSet<usize>,
+    pub(super) group_filter: Option<usize>,
+}
+
+impl Default for Live {
+    fn default() -> Self {
+        Self {
+            overlay: None,
+            timer: TimerRun::default(),
+            weather: Arc::default(),
+            ink: Ink::default(),
+            ink_color: INK_COLORS[0].0,
+            ink_width: 6.0,
+            stroking: false,
+            zoom: None,
+            tools_open: false,
+            locked: false,
+            remote: None,
+            remote_key: String::new(),
+            remote_error: None,
+            state_json_at: Instant::now(),
+            dur_input: String::new(),
+            holds: Default::default(),
+            collapsed: Default::default(),
+            group_filter: None,
+        }
+    }
+}
+
+fn set_key(o: &mut overlay::Overlays, timer: &mut TimerRun, key: &str, value: &str) -> bool {
+    let v = value.to_string();
+    match key {
+        "lower.name" => o.lower.name = v,
+        "lower.title" => o.lower.title = v,
+        "ticker.text" => o.ticker.text = v,
+        "ticker.label" => o.ticker.label = v,
+        "score.team_a" => o.score.team_a = v,
+        "score.team_b" => o.score.team_b = v,
+        "score.period" => o.score.period = v,
+        "score.a" => o.score.score_a = value.trim().parse().unwrap_or(o.score.score_a),
+        "score.b" => o.score.score_b = value.trim().parse().unwrap_or(o.score.score_b),
+        "info.place" => o.info.place = v,
+        "timer.label" => o.timer.label = v,
+        "timer.duration" => match overlay::parse_duration(value) {
+            Some(d) => {
+                o.timer.duration_s = d;
+                o.timer.mode = TimerMode::Down;
+                timer.reset();
+            }
+            None => return false,
+        },
+        _ => return false,
+    }
+    true
+}
+
+fn item_flag<'a>(o: &'a mut overlay::Overlays, item: &str) -> Option<&'a mut bool> {
+    Some(match item {
+        "logo" => &mut o.logo.enabled,
+        "info" | "clock" => &mut o.info.enabled,
+        "timer" => &mut o.timer.enabled,
+        "score" => &mut o.score.enabled,
+        "lower" => &mut o.lower.enabled,
+        "ticker" => &mut o.ticker.enabled,
+        _ => return None,
+    })
+}
+
+fn tool_from(name: &str) -> Option<Tool> {
+    Some(match name {
+        "off" | "none" => Tool::Off,
+        "pointer" => Tool::Pointer,
+        "laser" => Tool::Laser,
+        "spotlight" => Tool::Spotlight,
+        "zoom" => Tool::Zoom,
+        "pen" => Tool::Pen,
+        "highlighter" => Tool::Highlighter,
+        "chalk" => Tool::Chalk,
+        "eraser" => Tool::Eraser,
+        _ => return None,
+    })
+}
+
+/// small round toggle switch; true when flipped
+fn switch(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(34.0, 18.0), Sense::click());
+    if resp.clicked() {
+        *on = !*on;
+    }
+    let t = ui.ctx().animate_bool_responsive(resp.id, *on);
+    let p = ui.painter();
+    p.rect_filled(rect, 9.0, if *on { ACCENT } else { BG });
+    p.rect_stroke(rect, 9.0, Stroke::new(1.0_f32, BORDER), StrokeKind::Inside);
+    let x = egui::lerp(rect.left() + 9.0..=rect.right() - 9.0, t);
+    p.circle_filled(egui::pos2(x, rect.center().y), 6.5, Color32::WHITE);
+    resp
+}
+
+fn corner_combo(ui: &mut egui::Ui, id: &str, c: &mut Corner) {
+    egui::ComboBox::from_id_salt(id).width(110.0).selected_text(c.label()).show_ui(ui, |ui| {
+        for k in Corner::ALL {
+            ui.selectable_value(c, k, k.label());
+        }
+    });
+}
+
+fn rgb(c: [u8; 3]) -> Color32 {
+    Color32::from_rgb(c[0], c[1], c[2])
+}
+
+fn color_button(ui: &mut egui::Ui, c: &mut [u8; 3]) {
+    let mut f = [c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0];
+    if ui.color_edit_button_rgb(&mut f).changed() {
+        *c = [(f[0] * 255.0) as u8, (f[1] * 255.0) as u8, (f[2] * 255.0) as u8];
+    }
+}
+
+/// one overlay card with an on/off switch in its title
+fn card(ui: &mut egui::Ui, title: &str, on: Option<&mut bool>, body: impl FnOnce(&mut egui::Ui)) {
+    let active = on.as_ref().is_some_and(|b| **b);
+    egui::Frame::new().fill(PANEL2).stroke(Stroke::new(1.0_f32, if active { ACCENT } else { BORDER })).corner_radius(8).inner_margin(10).show(ui, |ui| {
+        ui.set_width(238.0);
+        ui.vertical(|ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(title).strong().color(Color32::WHITE));
+                if let Some(on) = on {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        switch(ui, on).on_hover_text("Hiện / ẩn trên Program");
+                    });
+                }
+            });
+            ui.add_space(2.0);
+            body(ui);
+        });
+    });
+}
+
+impl App {
+    // ------------------------------------------------------------ per frame
+
+    /// overlay renderer, weather, remote control, laser trail
+    pub(super) fn sync_live(&mut self) {
+        let (w, h) = (self.state.settings.width.min(1920), self.state.settings.height.min(1080));
+        if self.live.overlay.as_ref().is_none_or(|o| (o.width, o.height) != (w, h)) {
+            let r = OverlayRenderer::start(w, h);
+            self.shared.sources.lock().unwrap().insert(OVERLAY_ID, r.source.clone());
+            self.live.overlay = Some(r);
+        }
+
+        // laser trail fades out
+        let now = now_secs();
+        self.live.ink.trail.retain(|(_, t)| now - t < 0.6);
+        if self.live.ink.tool != Tool::Laser {
+            self.live.ink.trail.clear();
+        }
+
+        // weather every 15 minutes (or when the city changes)
+        let info = &self.state.overlays.info;
+        let mut weather = None;
+        if info.enabled && info.weather && !info.city().is_empty() {
+            let city = info.city().to_string();
+            let mut slot = self.live.weather.lock().unwrap();
+            let stale = slot.city != city || slot.at.is_none_or(|at| at.elapsed() > Duration::from_secs(if matches!(slot.result, Some(Err(_))) { 60 } else { 900 }));
+            if stale && !slot.busy {
+                slot.busy = true;
+                if slot.city != city {
+                    slot.result = None;
+                }
+                slot.city = city.clone();
+                let s = self.live.weather.clone();
+                std::thread::spawn(move || {
+                    let r = crate::weather::for_city(&city);
+                    let mut slot = s.lock().unwrap();
+                    slot.result = Some(r);
+                    slot.at = Some(Instant::now());
+                    slot.busy = false;
+                });
+            }
+            weather = slot.result.as_ref().and_then(|r| r.as_ref().ok()).cloned();
+        }
+
+        // remote control follows the settings
+        let s = &mut self.state.settings;
+        if s.remote_key.is_empty() {
+            s.remote_key = remote::new_key();
+        }
+        let want = s.remote_enabled.then(|| (s.remote_port, s.remote_key.clone()));
+        match (&self.live.remote, want) {
+            (Some(r), Some((port, key))) if r.port == port && r.key == key => {}
+            (_, Some((port, key))) => {
+                self.live.remote = None;
+                if self.live.remote_error.as_ref().is_none_or(|(_, at)| at.elapsed() > Duration::from_secs(5)) {
+                    match Remote::start(port, &key) {
+                        Ok(r) => {
+                            self.live.remote = Some(r);
+                            self.live.remote_error = None;
+                        }
+                        Err(e) => self.live.remote_error = Some((e, Instant::now())),
+                    }
+                }
+                self.live.remote_key = key;
+            }
+            (Some(_), None) => self.live.remote = None,
+            (None, None) => {}
+        }
+        let cmds: Vec<Command> = self.live.remote.as_ref().map(|r| r.commands.try_iter().collect()).unwrap_or_default();
+        for c in cmds {
+            self.apply_remote(c);
+        }
+        if self.live.remote.is_some() && self.live.state_json_at.elapsed() > Duration::from_millis(300) {
+            self.live.state_json_at = Instant::now();
+            let json = self.state_json();
+            if let Some(r) = &self.live.remote {
+                *r.state.lock().unwrap() = json;
+            }
+        }
+
+        let scene = Scene { overlays: self.state.overlays.clone(), timer: self.live.timer, weather, ink: self.live.ink.clone() };
+        if let Some(o) = self.live.overlay.as_mut() {
+            o.update(&scene);
+        }
+    }
+
+    /// layers laid over the program, presenter zoom
+    pub(super) fn live_plan(&self) -> (Vec<u32>, Option<[f32; 4]>) {
+        let overlays = if self.live.overlay.as_ref().is_some_and(|o| o.visible()) { vec![OVERLAY_ID] } else { vec![] };
+        let zoom = self.live.zoom.map(|[x, y, s]| [x, y, x + 1.0 / s, y + 1.0 / s]);
+        (overlays, zoom)
+    }
+
+    fn state_json(&self) -> String {
+        let (timer, _, _) = self.live.timer.display(&self.state.overlays.timer, now_secs());
+        let inputs: Vec<serde_json::Value> = self.state.inputs.iter().enumerate().filter(|(_, i)| i.kind.has_picture()).map(|(n, i)| serde_json::json!({"n": n + 1, "id": i.id, "name": i.name, "kind": i.kind.label()})).collect();
+        serde_json::json!({
+            "overlays": self.state.overlays,
+            "inputs": inputs,
+            "program": self.state.program,
+            "preview": self.state.preview,
+            "timer": timer,
+            "timer_running": self.live.timer.running(),
+            "locked": self.live.locked,
+        })
+        .to_string()
+    }
+
+    fn apply_remote(&mut self, c: Command) {
+        let o = &mut self.state.overlays;
+        match c.action.as_str() {
+            "score" => {
+                let team = c.get("team").unwrap_or("a");
+                let v = if team == "b" { &mut o.score.score_b } else { &mut o.score.score_a };
+                if let Some(set) = c.get("set").and_then(|s| s.parse().ok()) {
+                    *v = set;
+                } else {
+                    *v = (*v + c.get("delta").and_then(|d| d.parse().ok()).unwrap_or(1)).max(0);
+                }
+            }
+            "score_reset" => {
+                o.score.score_a = 0;
+                o.score.score_b = 0;
+            }
+            "show" => {
+                let item = c.get("item").unwrap_or("");
+                let on = c.get("on").unwrap_or("toggle");
+                if item == "all" {
+                    for k in ["logo", "info", "timer", "score", "lower", "ticker"] {
+                        if let Some(f) = item_flag(o, k) {
+                            *f = on == "1" || on == "true";
+                        }
+                    }
+                } else if let Some(f) = item_flag(o, item) {
+                    *f = match on {
+                        "1" | "true" | "on" => true,
+                        "0" | "false" | "off" => false,
+                        _ => !*f,
+                    };
+                }
+            }
+            "set" => {
+                let (k, v) = (c.get("key").unwrap_or(""), c.get("value").unwrap_or(""));
+                set_key(o, &mut self.live.timer, k, v);
+            }
+            "lower" => {
+                if let Some(n) = c.get("name") {
+                    o.lower.name = n.to_string();
+                }
+                if let Some(t) = c.get("title") {
+                    o.lower.title = t.to_string();
+                }
+                o.lower.enabled = c.get("on") != Some("0");
+            }
+            "timer" => match c.get("op").unwrap_or("toggle") {
+                "start" => self.live.timer.start(),
+                "pause" | "stop" => self.live.timer.pause(),
+                "reset" => self.live.timer.reset(),
+                _ => self.live.timer.toggle(),
+            },
+            "cut" => self.take(TransitionKind::Cut),
+            "auto" => self.take(self.state.transition),
+            "ftb" => self.fade_to_black(),
+            "preview" | "program" => {
+                let n: usize = c.get("n").and_then(|n| n.parse().ok()).unwrap_or(0);
+                if let Some(id) = n.checked_sub(1).and_then(|i| self.state.inputs.get(i)).map(|i| i.id) {
+                    self.set_preview(id);
+                    if c.action == "program" {
+                        self.take(TransitionKind::Cut);
+                    }
+                }
+            }
+            "page" => {
+                let d = c.get("delta").and_then(|d| d.parse().ok()).unwrap_or(1);
+                self.page_on_air(d);
+            }
+            "ink" => {
+                if let Some(t) = c.get("tool").and_then(tool_from) {
+                    self.live.ink.tool = t;
+                    if t.shows_cursor() && self.live.ink.cursor.is_none() {
+                        self.live.ink.cursor = Some([0.5, 0.5]);
+                    }
+                }
+                match c.get("op") {
+                    Some("clear") => self.live.ink.strokes.clear(),
+                    Some("undo") => {
+                        self.live.ink.strokes.pop();
+                    }
+                    _ => {}
+                }
+            }
+            other => self.toast(format!("Điều khiển từ xa: lệnh lạ \"{other}\"")),
+        }
+    }
+
+    /// change the page of the document on air (else the one in preview)
+    pub(super) fn page_on_air(&mut self, delta: i32) {
+        let is_doc = |id: Option<u32>| id.filter(|id| self.state.input(*id).is_some_and(|i| i.kind == InputKind::Document));
+        if let Some(id) = is_doc(self.state.program).or_else(|| is_doc(self.state.preview)) {
+            self.turn_page(id, delta);
+        }
+    }
+
+    // ------------------------------------------------------------ ink
+
+    /// tool shortcuts (only while the tool bar is open, so a stray key never hits the program)
+    pub(super) fn tool_keys(&mut self, ctx: &egui::Context) {
+        if ctx.wants_keyboard_input() {
+            return;
+        }
+        let (undo, esc, picked) = ctx.input(|i| {
+            let picked = if !self.live.tools_open {
+                None
+            } else {
+                [(egui::Key::P, Tool::Pointer), (egui::Key::L, Tool::Laser), (egui::Key::S, Tool::Spotlight), (egui::Key::Z, Tool::Zoom), (egui::Key::D, Tool::Pen), (egui::Key::H, Tool::Highlighter), (egui::Key::K, Tool::Chalk), (egui::Key::E, Tool::Eraser)]
+                    .into_iter()
+                    .find(|(k, _)| i.key_pressed(*k) && !i.modifiers.command)
+                    .map(|(_, t)| t)
+            };
+            (i.modifiers.command && i.key_pressed(egui::Key::Z), i.key_pressed(egui::Key::Escape), picked)
+        });
+        if undo {
+            self.live.ink.strokes.pop();
+        }
+        if let Some(t) = picked {
+            self.live.ink.tool = if self.live.ink.tool == t { Tool::Off } else { t };
+        }
+        if esc && self.live.ink.tool != Tool::Off {
+            self.live.ink.tool = Tool::Off;
+            self.live.ink.cursor = None;
+        }
+    }
+
+    /// pointer over the program picture (main monitor or projector) drives the active tool
+    pub(super) fn ink_input(&mut self, ui: &egui::Ui, resp: &egui::Response, pic: egui::Rect) {
+        let tool = self.live.ink.tool;
+        if tool == Tool::Off {
+            return;
+        }
+        let aspect = pic.width() / pic.height().max(1.0);
+        let norm = |p: egui::Pos2| [((p.x - pic.left()) / pic.width()).clamp(0.0, 1.0), ((p.y - pic.top()) / pic.height()).clamp(0.0, 1.0)];
+        let hover = resp.hover_pos().filter(|p| pic.contains(*p));
+        let pointer = resp.interact_pointer_pos().or(hover);
+        ui.ctx().set_cursor_icon(match tool {
+            Tool::Zoom => egui::CursorIcon::ZoomIn,
+            t if t.shows_cursor() => egui::CursorIcon::None,
+            _ => egui::CursorIcon::Crosshair,
+        });
+        if tool.shows_cursor() {
+            if let Some(p) = hover.or(pointer) {
+                let n = norm(p);
+                if tool == Tool::Laser && self.live.ink.trail.last().is_none_or(|(q, _)| *q != n) {
+                    self.live.ink.trail.push((n, now_secs()));
+                }
+                self.live.ink.cursor = Some(n);
+            }
+        }
+        let scroll = if resp.hovered() { ui.input(|i| i.smooth_scroll_delta.y) } else { 0.0 };
+        match tool {
+            Tool::Spotlight if scroll != 0.0 => {
+                self.live.ink.spot_radius = (self.live.ink.spot_radius * (scroll * 0.003).exp()).clamp(0.04, 0.5);
+            }
+            Tool::Zoom => {
+                let [mut x0, mut y0, mut s] = self.live.zoom.unwrap_or([0.0, 0.0, 1.0]);
+                if let (Some(p), true) = (hover, scroll != 0.0) {
+                    let n = norm(p);
+                    // keep the point under the mouse where it is
+                    let (cx, cy) = (x0 + n[0] / s, y0 + n[1] / s);
+                    s = (s * (scroll * 0.004).exp()).clamp(1.0, 6.0);
+                    x0 = cx - n[0] / s;
+                    y0 = cy - n[1] / s;
+                }
+                if resp.dragged() {
+                    let d = resp.drag_delta();
+                    x0 -= d.x / pic.width() / s;
+                    y0 -= d.y / pic.height() / s;
+                }
+                if resp.double_clicked() {
+                    s = 1.0;
+                }
+                let max = 1.0 - 1.0 / s;
+                self.live.zoom = (s > 1.001).then_some([x0.clamp(0.0, max), y0.clamp(0.0, max), s]);
+            }
+            Tool::Pen | Tool::Highlighter | Tool::Chalk => {
+                if resp.drag_started() || (resp.clicked() && !self.live.stroking) {
+                    if let Some(p) = pointer {
+                        let (color, width) = (self.live.ink_color, self.live.ink_width);
+                        let color = if tool == Tool::Highlighter && color == INK_COLORS[0].0 { [0xff, 0xd6, 0x00] } else { color };
+                        self.live.ink.strokes.push(InkStroke { tool, color, width, points: vec![norm(p)] });
+                        self.live.stroking = !resp.clicked();
+                    }
+                } else if self.live.stroking && resp.dragged() {
+                    if let (Some(p), Some(st)) = (pointer, self.live.ink.strokes.last_mut()) {
+                        let n = norm(p);
+                        if st.points.last().is_none_or(|q| ((q[0] - n[0]) * aspect).hypot(q[1] - n[1]) > 0.0015) {
+                            st.points.push(n);
+                        }
+                    }
+                }
+                if resp.drag_stopped() {
+                    self.live.stroking = false;
+                }
+            }
+            Tool::Eraser => {
+                if resp.dragged() || resp.clicked() {
+                    if let Some(p) = pointer {
+                        self.live.ink.erase_at(norm(p), 0.03, aspect);
+                    }
+                }
+                if let Some(p) = hover {
+                    ui.painter().circle_stroke(p, pic.height() * 0.03, Stroke::new(1.5_f32, Color32::WHITE));
+                }
+            }
+            _ => {}
+        }
+        // the cursor leaves the picture: nothing to show
+        if tool.shows_cursor() && hover.is_none() && !resp.dragged() && !resp.hovered() {
+            self.live.ink.cursor = None;
+        }
+    }
+
+    // ------------------------------------------------------------ program toolbar
+
+    fn icon_button(ui: &mut egui::Ui, text: &str, active: bool, enabled: bool, tip: &str) -> egui::Response {
+        let b = egui::Button::new(RichText::new(text).size(16.0).color(if active { Color32::WHITE } else if enabled { ACCENT.gamma_multiply(1.3) } else { MUTED })).fill(if active { ACCENT } else { Color32::TRANSPARENT }).min_size(egui::vec2(34.0, 30.0)).corner_radius(6);
+        ui.add_enabled(enabled, b).on_hover_text(tip).on_disabled_hover_text(tip)
+    }
+
+    /// bar under the Program monitor: ◀ ▶ ⏵ 🔒 🎬 | ✏ ⚙ ⏏
+    pub(super) fn program_toolbar(&mut self, ui: &mut egui::Ui) {
+        let doc = self.state.program.filter(|id| self.state.input(*id).is_some_and(|i| i.kind == InputKind::Document)).or_else(|| self.state.preview.filter(|id| self.state.input(*id).is_some_and(|i| i.kind == InputKind::Document)));
+        let program_doc = self.state.program.and_then(|id| self.state.input(id)).filter(|i| i.kind == InputKind::Document).map(|i| (i.id, i.auto_advance_s));
+        egui::Frame::new().fill(PANEL2).stroke(Stroke::new(1.0_f32, BORDER)).corner_radius(10).inner_margin(egui::Margin::symmetric(6, 3)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                if Self::icon_button(ui, "◀", false, doc.is_some(), "Trang trước (←)").clicked() {
+                    self.page_on_air(-1);
+                }
+                if Self::icon_button(ui, "▶", false, doc.is_some(), "Trang sau (→)").clicked() {
+                    self.page_on_air(1);
+                }
+                let playing = program_doc.is_some_and(|(_, s)| s > 0);
+                if Self::icon_button(ui, if playing { "⏸" } else { "⏵" }, playing, program_doc.is_some(), "Tự chuyển trang tài liệu đang lên sóng (10 giây/trang; đổi ở chuột phải ô nguồn)").clicked() {
+                    if let Some((id, s)) = program_doc {
+                        if let Some(i) = self.state.input_mut(id) {
+                            i.auto_advance_s = if s > 0 { 0 } else { 10 };
+                        }
+                    }
+                }
+                let locked = self.live.locked;
+                if Self::icon_button(ui, if locked { "🔒" } else { "🔓" }, locked, true, "Khoá Program: chặn CUT/AUTO/FTB và phím tắt để không lỡ tay đổi hình đang chiếu").clicked() {
+                    self.live.locked = !locked;
+                    self.toast(if self.live.locked { "Đã khoá Program" } else { "Đã mở khoá Program" });
+                }
+                let tr = self.state.transition;
+                ui.menu_button(RichText::new(format!("🎬 {}", tr.label())).size(13.0).color(ACCENT.gamma_multiply(1.3)), |ui| {
+                    ui.label(RichText::new("Kiểu chuyển cảnh").small().color(MUTED));
+                    for k in TransitionKind::ALL.iter().skip(1) {
+                        if ui.selectable_label(self.state.transition == *k, k.label()).clicked() {
+                            self.state.transition = *k;
+                        }
+                    }
+                    ui.separator();
+                    ui.label(RichText::new("Thời gian").small().color(MUTED));
+                    ui.horizontal_wrapped(|ui| {
+                        for ms in [300, 500, 800, 1200, 2000] {
+                            if ui.selectable_label(self.state.transition_ms == ms, format!("{:.1}s", ms as f32 / 1000.0)).clicked() {
+                                self.state.transition_ms = ms;
+                            }
+                        }
+                    });
+                })
+                .response
+                .on_hover_text("Kiểu và thời gian chuyển cảnh");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    let out = self.projector;
+                    ui.menu_button(RichText::new("▼").size(14.0).color(ACCENT.gamma_multiply(1.3)), |ui| {
+                        ui.label(RichText::new("Xuất Program ra").small().color(MUTED));
+                        let current = self.state.settings.output_display;
+                        if ui.selectable_label(current.is_none(), "💻  Cửa sổ thường (tự kéo)").clicked() {
+                            self.state.settings.output_display = None;
+                            self.projector = true;
+                            ui.close_menu();
+                        }
+                        for d in self.displays.clone() {
+                            if ui.selectable_label(current == Some(d.number as u32), format!("🖵  {}", d.label())).clicked() {
+                                self.state.settings.output_display = Some(d.number as u32);
+                                self.projector = true;
+                                ui.close_menu();
+                            }
+                        }
+                        ui.separator();
+                        if ui.button("🔢  Hiện số trên từng màn hình").clicked() {
+                            self.displays = crate::output::displays();
+                            self.identify_until = Some(Instant::now() + Duration::from_secs(4));
+                            ui.close_menu();
+                        }
+                        ui.checkbox(&mut self.state.settings.ndi_output, "📡  Phát qua NDI");
+                        if out && ui.button(RichText::new("⏹  Tắt màn hình chiếu").color(PGM)).clicked() {
+                            self.projector = false;
+                            ui.close_menu();
+                        }
+                    });
+                    if Self::icon_button(ui, "⏏", out, true, "Xuất Program ra màn hình ngoài / máy chiếu (▼ để chọn màn hình)").clicked() {
+                        self.projector = !out;
+                    }
+                    if Self::icon_button(ui, "⚙", self.dock == Dock::Settings, true, "Cài đặt xuất hình").clicked() {
+                        self.dock = if self.dock == Dock::Settings { Dock::None } else { Dock::Settings };
+                    }
+                    let tools_on = self.live.tools_open || self.live.ink.tool != Tool::Off;
+                    if Self::icon_button(ui, "✏", tools_on, true, "Công cụ trình chiếu: con trỏ, laser, tiêu điểm, zoom, bút, phấn").clicked() {
+                        self.live.tools_open = !self.live.tools_open;
+                        if !self.live.tools_open {
+                            self.live.ink.tool = Tool::Off;
+                            self.live.ink.cursor = None;
+                        }
+                    }
+                    if Self::icon_button(ui, "✨", self.dock == Dock::Overlay, true, "Lớp phủ: logo, giờ, lịch âm, thời tiết, tỷ số, tên khách, chữ chạy, đồng hồ").clicked() {
+                        self.dock = if self.dock == Dock::Overlay { Dock::None } else { Dock::Overlay };
+                    }
+                });
+            });
+        });
+        if self.live.tools_open {
+            self.tool_strip(ui);
+        }
+    }
+
+    fn tool_strip(&mut self, ui: &mut egui::Ui) {
+        egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0_f32, BORDER)).corner_radius(10).inner_margin(6).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(3.0, 3.0);
+                for t in Tool::ALL {
+                    let on = self.live.ink.tool == t;
+                    let b = egui::Button::new(RichText::new(format!("{} {}", t.icon(), t.label())).size(12.5).color(if on { Color32::WHITE } else { TEXT })).fill(if on { ACCENT } else { PANEL2 }).corner_radius(6);
+                    if ui.add(b).on_hover_text(t.hint()).clicked() {
+                        self.live.ink.tool = if on { Tool::Off } else { t };
+                        if self.live.ink.tool == Tool::Off {
+                            self.live.ink.cursor = None;
+                        }
+                    }
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(4.0, 3.0);
+                for (c, name) in INK_COLORS {
+                    let (rect, resp) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), Sense::click());
+                    let sel = self.live.ink_color == c;
+                    ui.painter().circle_filled(rect.center(), 8.0, rgb(c));
+                    ui.painter().circle_stroke(rect.center(), if sel { 9.5 } else { 8.0 }, Stroke::new(if sel { 2.0_f32 } else { 1.0 }, if sel { Color32::WHITE } else { BORDER }));
+                    if resp.on_hover_text(name).clicked() {
+                        self.live.ink_color = c;
+                    }
+                }
+                ui.add_space(4.0);
+                ui.spacing_mut().slider_width = 70.0;
+                ui.add(egui::Slider::new(&mut self.live.ink_width, 2.0..=24.0).show_value(false)).on_hover_text("Độ dày nét");
+                ui.separator();
+                let board = self.live.ink.board;
+                for (b, label) in [(Board::None, "Không bảng"), (Board::Black, "Bảng đen"), (Board::White, "Bảng trắng")] {
+                    if ui.selectable_label(board == b, label).on_hover_text("Bảng che Program để giảng bài (vẽ phấn / bút lên)").clicked() {
+                        self.live.ink.board = b;
+                    }
+                }
+                ui.separator();
+                if ui.button("⟲").on_hover_text("Hoàn tác nét cuối (Ctrl/⌘+Z)").clicked() {
+                    self.live.ink.strokes.pop();
+                }
+                if ui.button("🗑 Xoá nét").on_hover_text("Xoá hết nét vẽ").clicked() {
+                    self.live.ink.strokes.clear();
+                }
+                if self.live.zoom.is_some() && ui.button("100%").on_hover_text("Bỏ zoom").clicked() {
+                    self.live.zoom = None;
+                }
+            });
+            ui.label(RichText::new("Vẽ / trỏ trực tiếp trên khung PROGRAM hoặc trên màn hình chiếu. Phím: P L S Z D H K E, Esc để tắt.").small().color(MUTED));
+        });
+    }
+
+    // ------------------------------------------------------------ overlay dock
+
+    pub(super) fn overlay_dock(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("LỚP PHỦ").strong().color(Color32::WHITE));
+            ui.label(RichText::new("hiện đè lên Program, máy chiếu, bản ghi và NDI").small().color(MUTED));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Ẩn tất cả").clicked() {
+                    let o = &mut self.state.overlays;
+                    for k in ["logo", "info", "timer", "score", "lower", "ticker"] {
+                        if let Some(f) = item_flag(o, k) {
+                            *f = false;
+                        }
+                    }
+                }
+                let o = &mut self.state.overlays;
+                color_button(ui, &mut o.accent);
+                ui.label(RichText::new("Nhấn").small().color(MUTED));
+                color_button(ui, &mut o.panel);
+                ui.label(RichText::new("Màu nền").small().color(MUTED));
+            });
+        });
+        ui.add_space(4.0);
+        egui::ScrollArea::horizontal().auto_shrink([false, true]).show(ui, |ui| {
+            ui.horizontal_top(|ui| {
+                self.card_info(ui);
+                self.card_score(ui);
+                self.card_lower(ui);
+                self.card_timer(ui);
+                self.card_ticker(ui);
+                self.card_logo(ui);
+                self.card_remote(ui);
+            });
+        });
+    }
+
+    fn card_info(&mut self, ui: &mut egui::Ui) {
+        let weather = {
+            let slot = self.live.weather.lock().unwrap();
+            match &slot.result {
+                Some(Ok(w)) => Some((format!("{:.0}°C · {} · ẩm {:.0}% · gió {:.0} km/h", w.temp_c, w.describe(), w.humidity, w.wind_kmh), PVW)),
+                Some(Err(e)) => Some((e.clone(), WARN)),
+                None if slot.busy => Some(("Đang lấy thời tiết…".into(), MUTED)),
+                None => None,
+            }
+        };
+        let i = &mut self.state.overlays.info;
+        let mut on = i.enabled;
+        card(ui, "🕒 Giờ · Ngày · Âm lịch", Some(&mut on), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.checkbox(&mut i.time, "Giờ");
+                ui.checkbox(&mut i.seconds, "Giây");
+                ui.checkbox(&mut i.date, "Ngày");
+                ui.checkbox(&mut i.lunar, "Âm lịch");
+            });
+            let t = overlay::local_now();
+            ui.label(RichText::new(format!("Hôm nay: {} · âm lịch {}", crate::lunar::weekday_name(t.day, t.month, t.year), crate::lunar::describe(t.day, t.month, t.year, true))).small().color(MUTED));
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut i.location, "Vị trí");
+                ui.add(egui::TextEdit::singleline(&mut i.place).hint_text("vd: PGD Cầu Giấy, Hà Nội").desired_width(150.0));
+            });
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut i.weather, "Thời tiết");
+                ui.add(egui::TextEdit::singleline(&mut i.weather_city).hint_text("thành phố (mặc định = vị trí)").desired_width(140.0));
+            });
+            if i.weather {
+                if let Some((t, c)) = &weather {
+                    ui.label(RichText::new(t).small().color(*c));
+                }
+            }
+            ui.horizontal(|ui| {
+                ui.label("Góc:");
+                corner_combo(ui, "info-corner", &mut i.corner);
+            });
+        });
+        i.enabled = on;
+    }
+
+    fn card_score(&mut self, ui: &mut egui::Ui) {
+        let s = &mut self.state.overlays.score;
+        let mut on = s.enabled;
+        card(ui, "🏆 Tỷ số trận đấu", Some(&mut on), |ui| {
+            for (name, score, color) in [(&mut s.team_a, &mut s.score_a, &mut s.color_a), (&mut s.team_b, &mut s.score_b, &mut s.color_b)] {
+                ui.horizontal(|ui| {
+                    color_button(ui, color);
+                    ui.add(egui::TextEdit::singleline(name).desired_width(78.0));
+                    if ui.add(egui::Button::new(RichText::new("−").strong()).min_size(egui::vec2(26.0, 24.0))).clicked() {
+                        *score = (*score - 1).max(0);
+                    }
+                    ui.label(RichText::new(score.to_string()).size(20.0).strong().color(Color32::WHITE));
+                    if ui.add(egui::Button::new(RichText::new("+").strong().color(Color32::WHITE)).fill(ACCENT).min_size(egui::vec2(30.0, 24.0))).clicked() {
+                        *score += 1;
+                    }
+                });
+            }
+            ui.horizontal(|ui| {
+                ui.add(egui::TextEdit::singleline(&mut s.period).hint_text("Hiệp 1 / Set 2").desired_width(90.0));
+                if ui.button("0 : 0").clicked() {
+                    s.score_a = 0;
+                    s.score_b = 0;
+                }
+                if ui.button("↔").on_hover_text("Đổi bên").clicked() {
+                    std::mem::swap(&mut s.team_a, &mut s.team_b);
+                    std::mem::swap(&mut s.score_a, &mut s.score_b);
+                    std::mem::swap(&mut s.color_a, &mut s.color_b);
+                }
+            });
+            ui.checkbox(&mut s.clock, "Hiện đồng hồ trận (dùng thẻ Đồng hồ)");
+        });
+        s.enabled = on;
+    }
+
+    fn card_lower(&mut self, ui: &mut egui::Ui) {
+        let l = &mut self.state.overlays.lower;
+        let mut on = l.enabled;
+        card(ui, "👤 Tên khách (lower third)", Some(&mut on), |ui| {
+            ui.add(egui::TextEdit::singleline(&mut l.name).hint_text("Họ tên").desired_width(f32::INFINITY));
+            ui.add(egui::TextEdit::singleline(&mut l.title).hint_text("Chức danh / đơn vị").desired_width(f32::INFINITY));
+            ui.label(RichText::new("Khi bật, tên trượt vào góc dưới trái.").small().color(MUTED));
+        });
+        l.enabled = on;
+    }
+
+    fn card_timer(&mut self, ui: &mut egui::Ui) {
+        let now = now_secs();
+        let (text, warn, done) = self.live.timer.display(&self.state.overlays.timer, now);
+        let running = self.live.timer.running();
+        let t = &mut self.state.overlays.timer;
+        let mut on = t.enabled;
+        let mut action = None;
+        let dur = &mut self.live.dur_input;
+        card(ui, "⏱ Đồng hồ đếm", Some(&mut on), |ui| {
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut t.mode, TimerMode::Down, "Đếm ngược");
+                ui.selectable_value(&mut t.mode, TimerMode::Up, "Bấm giờ");
+            });
+            ui.label(RichText::new(if done { "HẾT GIỜ".to_string() } else { text }).size(28.0).strong().color(if warn || done { PGM } else { Color32::WHITE }));
+            ui.horizontal(|ui| {
+                if ui.add(egui::Button::new(RichText::new(if running { "⏸ Dừng" } else { "▶ Chạy" }).color(Color32::WHITE)).fill(if running { PGM } else { ACCENT })).clicked() {
+                    action = Some("toggle");
+                }
+                if ui.button("⟲ Về đầu").clicked() {
+                    action = Some("reset");
+                }
+            });
+            if t.mode == TimerMode::Down {
+                ui.horizontal_wrapped(|ui| {
+                    for m in [1u32, 3, 5, 10, 15, 30] {
+                        if ui.selectable_label(t.duration_s == m * 60, format!("{m}p")).clicked() {
+                            t.duration_s = m * 60;
+                            action = Some("reset");
+                        }
+                    }
+                    let r = ui.add(egui::TextEdit::singleline(dur).hint_text("mm:ss").desired_width(52.0));
+                    if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        if let Some(d) = overlay::parse_duration(dur) {
+                            t.duration_s = d;
+                            action = Some("reset");
+                        }
+                    }
+                });
+            }
+            ui.add(egui::TextEdit::singleline(&mut t.label).hint_text("Nhãn, vd: Thời gian phát biểu").desired_width(f32::INFINITY));
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut t.big, "To giữa màn hình");
+                if !t.big {
+                    corner_combo(ui, "timer-corner", &mut t.corner);
+                }
+            });
+        });
+        t.enabled = on;
+        match action {
+            Some("toggle") => self.live.timer.toggle(),
+            Some("reset") => self.live.timer.reset(),
+            _ => {}
+        }
+    }
+
+    fn card_ticker(&mut self, ui: &mut egui::Ui) {
+        let t = &mut self.state.overlays.ticker;
+        let mut on = t.enabled;
+        card(ui, "📰 Chữ chạy", Some(&mut on), |ui| {
+            ui.add(egui::TextEdit::singleline(&mut t.label).hint_text("Nhãn, vd: TIN NHANH").desired_width(f32::INFINITY));
+            ui.add(egui::TextEdit::multiline(&mut t.text).hint_text("Nội dung chạy chân màn hình").desired_rows(3).desired_width(f32::INFINITY));
+            ui.horizontal(|ui| {
+                ui.label("Tốc độ");
+                ui.add(egui::Slider::new(&mut t.speed, 40.0..=400.0).show_value(false));
+            });
+        });
+        t.enabled = on;
+    }
+
+    fn card_logo(&mut self, ui: &mut egui::Ui) {
+        let l = &mut self.state.overlays.logo;
+        let mut on = l.enabled;
+        card(ui, "🖼 Logo", Some(&mut on), |ui| {
+            #[cfg(target_os = "macos")]
+            if ui.button("Chọn file logo (PNG trong suốt)…").clicked() {
+                if let Some(f) = rfd::FileDialog::new().add_filter("Ảnh", &["png", "jpg", "jpeg", "webp"]).pick_file() {
+                    l.path = f.to_string_lossy().to_string();
+                }
+            }
+            ui.add(egui::TextEdit::singleline(&mut l.path).hint_text("đường dẫn file .png").desired_width(f32::INFINITY));
+            if !l.path.is_empty() && !std::path::Path::new(&l.path).exists() {
+                ui.label(RichText::new("Không thấy file").small().color(WARN));
+            }
+            ui.horizontal(|ui| {
+                ui.label("Góc:");
+                corner_combo(ui, "logo-corner", &mut l.corner);
+            });
+            ui.add(egui::Slider::new(&mut l.size, 4.0..=40.0).text("Cỡ %"));
+            ui.add(egui::Slider::new(&mut l.opacity, 0.1..=1.0).text("Độ đậm"));
+        });
+        l.enabled = on;
+    }
+
+    fn card_remote(&mut self, ui: &mut egui::Ui) {
+        let url = self.live.remote.as_ref().map(|r| r.url());
+        let error = self.live.remote_error.as_ref().map(|(e, _)| e.clone());
+        let mut on = self.state.settings.remote_enabled;
+        let mut copy = None;
+        let mut new_key = false;
+        let mut qr_url = None;
+        card(ui, "📱 Điều khiển từ xa", Some(&mut on), |ui| {
+            ui.label(RichText::new("Điện thoại, Companion / Stream Deck, app tỷ số… cùng mạng Wi-Fi/LAN điều khiển được tỷ số, tên khách, đồng hồ, chữ chạy, CUT/AUTO.").small().color(MUTED));
+            match (&url, &error) {
+                (Some(u), _) => {
+                    qr_url = Some(u.clone());
+                    ui.label(RichText::new(u).small().color(PVW));
+                    ui.horizontal(|ui| {
+                        if ui.button("Copy link").clicked() {
+                            copy = Some(u.clone());
+                        }
+                        if ui.button("Copy API mẫu").on_hover_text("Lệnh cộng 1 điểm đội A, dán vào Companion (Generic HTTP → GET)").clicked() {
+                            copy = Some(format!("{}/api/cmd?k={}&action=score&team=a&delta=1", u.split("/?").next().unwrap_or(u), self.state.settings.remote_key));
+                        }
+                    });
+                }
+                (None, Some(e)) => {
+                    ui.label(RichText::new(e).small().color(WARN));
+                }
+                _ => {}
+            }
+            ui.horizontal(|ui| {
+                ui.label("Cổng");
+                ui.add(egui::DragValue::new(&mut self.state.settings.remote_port).range(1024..=65000));
+                if ui.button("Đổi mã").on_hover_text("Tạo mã truy cập mới (link cũ hết hiệu lực)").clicked() {
+                    new_key = true;
+                }
+            });
+        });
+        if let Some(u) = qr_url {
+            // QR under the card text
+            ui.vertical(|ui| {
+                ui.add_space(4.0);
+                self.qr(ui, &u, 120.0);
+                ui.label(RichText::new("Quét để mở").small().color(MUTED));
+            });
+        }
+        self.state.settings.remote_enabled = on;
+        if new_key {
+            self.state.settings.remote_key = remote::new_key();
+        }
+        if let Some(c) = copy {
+            ui.ctx().copy_text(c);
+            self.toast("Đã copy");
+        }
+    }
+}
