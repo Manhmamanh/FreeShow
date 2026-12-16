@@ -515,7 +515,7 @@ mod tests {
         }
         let src = Source::ffmpeg(InputKind::Camera, "/dev/video-missing", 320, 180, 25, None).unwrap();
         assert!(wait_for(|| src.error().is_some(), 10), "no error");
-        assert!(src.error().unwrap().contains("camera"), "{:?}", src.error());
+        assert!(src.error().unwrap().to_lowercase().contains("camera"), "{:?}", src.error());
         drop(src);
     }
 

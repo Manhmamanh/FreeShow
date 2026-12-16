@@ -2237,9 +2237,10 @@ mod tests {
                 s.overlays.score.style.corner = if layout == ScoreLayout::Bar { Corner::TopCenter } else { Corner::TopRight };
                 let mut p = Painter::new(1280, 720);
                 p.animating(&s, 0.0);
-                let a = p.render(&s, 10.0, local_now());
+                let clock = local_now();
+                let a = p.render(&s, 10.0, clock);
                 // second frame comes from the static cache: identical
-                let b = p.render(&s, 10.0, local_now());
+                let b = p.render(&s, 10.0, clock);
                 assert_eq!(a, b);
                 assert!(p.cache.is_some());
                 if let Ok(dir) = std::env::var("OVERLAY_DIR") {
