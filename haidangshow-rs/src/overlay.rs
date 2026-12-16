@@ -97,7 +97,7 @@ pub const FONTS: [(&str, &str); 6] = [
 ];
 
 pub fn font_name(id: &str) -> String {
-    FONTS.iter().find(|(f, _)| *f == id).map(|(_, n)| n.to_string()).unwrap_or_else(|| std::path::Path::new(id).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| id.to_string()))
+    FONTS.iter().find(|(f, _)| *f == id).map(|(_, n)| n.to_string()).unwrap_or_else(|| crate::files::display_name(std::path::Path::new(id)))
 }
 
 fn builtin_font(id: &str) -> Option<(&'static [u8], &'static [u8])> {

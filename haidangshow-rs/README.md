@@ -35,7 +35,14 @@ Bấm **+ Thêm nguồn** (hoặc kéo-thả file vào cửa sổ):
 | ✨ Khác | Hình test, sọc màu, nền đen |
 
 ### Thuyết trình / tài liệu
-- File Office được chuyển sang PDF bằng **LibreOffice** (miễn phí) → hoặc Keynote/Pages/Numbers → hoặc Microsoft Office nếu máy có. PDF mở thẳng. Lần đầu vài giây, lần sau mở ngay (bộ nhớ đệm).
+- File Office được chuyển sang PDF bằng **LibreOffice** (miễn phí, nhanh và không hỏi quyền — nên cài) → nếu không có thì bằng app của chính file: PowerPoint/Word/Excel cho file Office, Keynote/Pages/Numbers cho file Apple. PDF mở thẳng. Lần đầu vài giây, lần sau mở ngay (bộ nhớ đệm).
+- Ô nguồn ghi rõ đang làm gì: *Đang tải file từ iCloud…*, *Đang mở bằng PowerPoint… (lần đầu macOS hỏi quyền điều khiển: bấm OK)*. Với Microsoft Office, app làm việc trên bản sao trong thư mục riêng của Office nên Office không hiện hộp “Cấp quyền truy cập file”.
+
+### Ảnh, video, file trên iCloud
+- Ảnh và video được mở ở nền: kéo thả ảnh chụp màn hình 5K/6K hay video dài không làm đứng app. Ảnh quá lớn được thu về tối đa 4K (đủ nét để zoom/cắt). Hỗ trợ PNG, JPG, WebP, GIF, BMP và HEIC/TIFF (qua công cụ có sẵn của macOS).
+- File nằm trên iCloud chưa tải về máy (Desktop & Documents bật iCloud, *Tối ưu dung lượng Mac*): app tự yêu cầu tải về và chờ tối đa 2 phút. Nếu vẫn lỗi: Finder → chuột phải file → **Tải về ngay**, rồi thêm lại.
+- macOS chặn đọc thư mục: Cài đặt hệ thống → Quyền riêng tư & Bảo mật → **Tệp và thư mục** → bật Haidangshow Mixer.
+- Tên file tiếng Việt từ macOS được chuẩn hoá (không còn lỗi dấu kiểu “Baó caó”).
 - Đổi trang: nút ◀ ▶ trên ô, phím **← → / PgUp PgDn** (bút trình chiếu dùng được) — áp dụng cho tài liệu đang lên sóng, nếu không thì tài liệu ở Preview.
 - Chuột phải ô → **Tự chuyển trang** mỗi 5–60 giây khi lên sóng; Trang đầu / Trang cuối.
 - **Excel / CSV / ODS**: app tự vẽ bảng (không cần Office): mỗi sheet một trang, tiêu đề cột lặp lại, số định dạng kiểu Việt Nam (1.234.567; 12,5), bảng rộng tự chia nhóm cột. Hiệu ứng động/video trong slide không giữ (mỗi trang là 1 ảnh).

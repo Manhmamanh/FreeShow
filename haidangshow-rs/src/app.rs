@@ -385,7 +385,11 @@ impl App {
                 // documents, web pages and windows are drawn at the program size (at most 1080p)
                 let (pw, ph) = (w.min(1920), h.min(1080));
                 let result = match input.kind {
-                    InputKind::Image => Source::image(std::path::Path::new(&input.source)).map(|s| run.picture = Some(Arc::new(s))),
+                    InputKind::Image => {
+                        // decoded in the background; kept sharp enough for zoom and crops
+                        run.picture = Some(Arc::new(Source::image_async(std::path::Path::new(&input.source), (w * 2).clamp(1920, 3840), (h * 2).clamp(1080, 2160))));
+                        Ok(())
+                    }
                     InputKind::Camera | InputKind::Screen | InputKind::TestPattern => {
                         let (sw, sh) = if input.kind == InputKind::Camera { CAMERA_SIZE } else { (w, h) };
                         Source::ffmpeg(input.kind, &input.source, sw, sh, fps, None).map(|s| run.picture = Some(Arc::new(s)))
@@ -469,8 +473,8 @@ impl App {
             if let Some(p) = &run.picture {
                 if let Some(e) = p.error() {
                     run.error = Some(e);
-                } else if input.kind == InputKind::Camera {
-                    // the camera reconnected on its own
+                } else if matches!(input.kind, InputKind::Camera | InputKind::Image | InputKind::Video) {
+                    // the camera reconnected on its own / the picture finished loading
                     run.error = None;
                 }
             }
@@ -1118,7 +1122,7 @@ impl App {
 
     fn tab_file(&mut self, ui: &mut egui::Ui) {
         Self::section(ui, "Video & ảnh", "Video MP4/MOV/MKV/WEBM (có tiếng, tự lặp), ảnh PNG/JPG");
-        self.pick_files(ui, "🎬  Chọn video / ảnh…", "Video & ảnh", &["mp4", "mov", "m4v", "mkv", "webm", "avi", "png", "jpg", "jpeg", "webp", "bmp", "gif"]);
+        self.pick_files(ui, "🎬  Chọn video / ảnh…", "Video & ảnh", &["mp4", "mov", "m4v", "mkv", "webm", "avi", "png", "jpg", "jpeg", "webp", "bmp", "gif", "heic", "tif", "tiff"]);
         self.path_field(ui, "Đường dẫn file video / ảnh / tài liệu");
         ui.add_space(6.0);
         egui::Frame::new().fill(BG).corner_radius(6).inner_margin(12).show(ui, |ui| {
@@ -1377,10 +1381,10 @@ impl App {
 
     fn add_file(&mut self, path: String) {
         let ext = std::path::Path::new(&path).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-        let name = std::path::Path::new(&path).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| path.clone());
+        let name = crate::files::display_name(std::path::Path::new(&path));
         let kind = match ext.as_str() {
             _ if document::is_document(&path) => InputKind::Document,
-            "png" | "jpg" | "jpeg" | "webp" | "bmp" | "gif" => InputKind::Image,
+            "png" | "jpg" | "jpeg" | "webp" | "bmp" | "gif" | "heic" | "heif" | "tif" | "tiff" | "avif" => InputKind::Image,
             "mp3" | "wav" | "m4a" | "aac" | "flac" | "ogg" => InputKind::AudioFile,
             _ => InputKind::Video,
         };

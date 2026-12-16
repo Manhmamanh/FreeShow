@@ -1,9 +1,11 @@
 //! Presentations and documents as slide sources: PowerPoint/Keynote, Word/Pages, Excel/Numbers/CSV, PDF.
 //!
-//! Office files are converted to PDF first (same order as the old app):
-//!   1. LibreOffice (free, every format)
-//!   2. macOS: Keynote / Pages / Numbers
-//!   3. Microsoft PowerPoint / Word / Excel
+//! Office files are converted to PDF first:
+//!   1. LibreOffice (free, every format, no questions asked)
+//!   2. the file's own app first: Microsoft PowerPoint / Word / Excel for Office files,
+//!      Keynote / Pages / Numbers for Apple files; then the other one
+//!
+//! The file is first made local (iCloud "Optimise Mac storage" keeps only a placeholder).
 //!
 //! Pages are drawn by PDFium (bundled) once, cached as PNG, and shown letterboxed on a fixed canvas.
 //! Animations, transitions and videos inside slides are not kept (each page is a still picture).
@@ -114,7 +116,7 @@ fn with_libreoffice(input: &Path, out_dir: &Path, output: &Path) -> bool {
     let mut cmd = Command::new(soffice);
     cmd.arg(format!("-env:UserInstallation=file://{}", profile.display()));
     cmd.args(["--headless", "--norestore", "--convert-to", "pdf", "--outdir"]).arg(out_dir).arg(input);
-    let ok = run_with_timeout(cmd, Duration::from_secs(180));
+    let ok = run_with_timeout(cmd, Duration::from_secs(120));
     let _ = std::fs::remove_dir_all(&profile);
     let produced = out_dir.join(format!("{}.pdf", input.file_stem().unwrap_or_default().to_string_lossy()));
     if ok && produced.is_file() && produced != output {
@@ -131,12 +133,8 @@ fn with_iwork(input: &Path, output: &Path, kind: Kind) -> bool {
     if !cfg!(target_os = "macos") {
         return false;
     }
-    let app = match kind {
-        Kind::Slides => "Keynote",
-        Kind::Sheet => "Numbers",
-        Kind::Document => "Pages",
-    };
-    if !Path::new(&format!("/Applications/{app}.app")).exists() {
+    let app = iwork_app(kind);
+    if !installed(app) {
         return false;
     }
     let script = format!(
@@ -146,22 +144,57 @@ fn with_iwork(input: &Path, output: &Path, kind: Kind) -> bool {
     );
     let mut cmd = Command::new("osascript");
     cmd.args(["-e", &script]);
-    run_with_timeout(cmd, Duration::from_secs(180));
+    run_with_timeout(cmd, Duration::from_secs(120));
     output.is_file()
 }
 
-fn with_microsoft(input: &Path, output: &Path, kind: Kind) -> bool {
-    if !cfg!(target_os = "macos") {
-        return false;
-    }
-    let app = match kind {
+/// Microsoft Office is sandboxed: outside its shared container it asks "Grant File Access" (often
+/// behind other windows, so the conversion seemed stuck). Inside the container it never asks.
+fn office_container() -> Option<PathBuf> {
+    let base = PathBuf::from(std::env::var_os("HOME")?).join("Library/Group Containers/UBF8T346G9.Office");
+    base.is_dir().then(|| base.join("Haidangshow"))
+}
+
+fn microsoft_app(kind: Kind) -> &'static str {
+    match kind {
         Kind::Slides => "Microsoft PowerPoint",
         Kind::Sheet => "Microsoft Excel",
         Kind::Document => "Microsoft Word",
-    };
-    if !Path::new(&format!("/Applications/{app}.app")).exists() {
+    }
+}
+
+fn iwork_app(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Slides => "Keynote",
+        Kind::Sheet => "Numbers",
+        Kind::Document => "Pages",
+    }
+}
+
+fn installed(app: &str) -> bool {
+    cfg!(target_os = "macos") && Path::new(&format!("/Applications/{app}.app")).exists()
+}
+
+fn with_microsoft(input: &Path, output: &Path, kind: Kind) -> bool {
+    let app = microsoft_app(kind);
+    if !installed(app) {
         return false;
     }
+    // work on a copy inside Office's container
+    let work = office_container().map(|d| d.join(format!("{}-{}", std::process::id(), rand::random::<u32>())));
+    let ext = extension(&input.to_string_lossy());
+    let (src, out) = match &work {
+        Some(d) if std::fs::create_dir_all(d).is_ok() && std::fs::copy(input, d.join(format!("input.{ext}"))).is_ok() => (d.join(format!("input.{ext}")), d.join("output.pdf")),
+        _ => (input.to_path_buf(), output.to_path_buf()),
+    };
+    let ok = run_microsoft(app, &src, &out, kind) && (out == output || std::fs::copy(&out, output).is_ok());
+    if let Some(d) = work {
+        let _ = std::fs::remove_dir_all(d);
+    }
+    ok && output.is_file()
+}
+
+fn run_microsoft(app: &str, input: &Path, output: &Path, kind: Kind) -> bool {
     let (i, o) = (apple_quote(input), apple_quote(output));
     let script = match kind {
         Kind::Slides => format!("tell application \"{app}\"\nset theDoc to open (POSIX file \"{i}\")\nsave theDoc in (POSIX file \"{o}\") as save as PDF\nclose theDoc saving no\nend tell"),
@@ -170,18 +203,38 @@ fn with_microsoft(input: &Path, output: &Path, kind: Kind) -> bool {
     };
     let mut cmd = Command::new("osascript");
     cmd.args(["-e", &script]);
-    run_with_timeout(cmd, Duration::from_secs(180));
+    run_with_timeout(cmd, Duration::from_secs(120));
     output.is_file()
 }
 
-/// office file → PDF in `out_dir`
-pub fn convert_to_pdf(input: &Path, out_dir: &Path) -> Result<PathBuf, String> {
+/// Apple's own formats go to Keynote / Pages / Numbers first, everything else to Microsoft Office
+fn apple_format(ext: &str) -> bool {
+    matches!(ext, "key" | "pages" | "numbers")
+}
+
+/// office file → PDF in `out_dir`; `status` gets what is being tried
+pub fn convert_to_pdf(input: &Path, out_dir: &Path, status: &mut dyn FnMut(String)) -> Result<PathBuf, String> {
     let ext = extension(&input.to_string_lossy());
     let kind = kind_of(&ext);
     let output = out_dir.join("document.pdf");
     let _ = std::fs::remove_file(&output);
-    if with_libreoffice(input, out_dir, &output) || with_iwork(input, &output, kind) || with_microsoft(input, &output, kind) {
-        return Ok(output);
+    if soffice_paths().iter().any(|p| p.is_file()) {
+        status("Đang chuyển file bằng LibreOffice…".into());
+        if with_libreoffice(input, out_dir, &output) {
+            return Ok(output);
+        }
+    }
+    let (ms, iw) = (microsoft_app(kind), iwork_app(kind));
+    let order = if apple_format(&ext) { [iw, ms] } else { [ms, iw] };
+    for app in order {
+        if !installed(app) {
+            continue;
+        }
+        status(format!("Đang mở bằng {app}… (lần đầu macOS hỏi quyền điều khiển {app}: bấm OK)"));
+        let done = if app == ms { with_microsoft(input, &output, kind) } else { with_iwork(input, &output, kind) };
+        if done {
+            return Ok(output);
+        }
     }
     let apps = match kind {
         Kind::Slides => "Keynote, PowerPoint hoặc LibreOffice",
@@ -214,6 +267,8 @@ fn cache_dir(path: &Path, w: u32, h: u32) -> PathBuf {
 #[derive(Clone, Debug, PartialEq)]
 pub enum DocStatus {
     Converting,
+    /// waiting for something outside the app (iCloud download, Office / Keynote)
+    Working(String),
     Rendering { done: usize, total: usize },
     Ready,
     Error(String),
@@ -223,6 +278,7 @@ impl DocStatus {
     pub fn label(&self) -> String {
         match self {
             DocStatus::Converting => "Đang chuyển file…".into(),
+            DocStatus::Working(text) => text.clone(),
             DocStatus::Rendering { done, total } => format!("Đang tạo trang {done}/{total}…"),
             DocStatus::Ready => String::new(),
             DocStatus::Error(e) => e.clone(),
@@ -327,8 +383,12 @@ impl Drop for Document {
 /// convert + render every page (or reuse the cache)
 fn prepare(path: &Path, w: u32, h: u32, s: &Shared) -> Result<(), String> {
     if !path.is_file() {
-        return Err(format!("Không thấy file: {}", path.display()));
+        return Err(format!("Không thấy file: {}", crate::files::nfc(&path.display().to_string())));
     }
+    let working = |text: String| {
+        *s.status.lock().unwrap() = DocStatus::Working(text);
+        s.notify();
+    };
     let dir = cache_dir(path, w, h);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let page_file = |i: usize| dir.join(format!("page-{:04}.png", i + 1));
@@ -343,6 +403,10 @@ fn prepare(path: &Path, w: u32, h: u32, s: &Shared) -> Result<(), String> {
             return Ok(());
         }
     }
+
+    // the file's content must be on this Mac (iCloud) and readable (macOS privacy) before
+    // reading it (pages already drawn above need neither)
+    crate::files::ensure_local(path, &mut |t| working(t))?;
 
     // spreadsheets: drawn directly (fast, no Office needed); other formats or unreadable files
     // go through the PDF conversion below
@@ -373,7 +437,7 @@ fn prepare(path: &Path, w: u32, h: u32, s: &Shared) -> Result<(), String> {
         }
         *s.status.lock().unwrap() = DocStatus::Converting;
     }
-    let pdf = if ext == "pdf" { path.to_path_buf() } else { convert_to_pdf(path, &dir)? };
+    let pdf = if ext == "pdf" { path.to_path_buf() } else { convert_to_pdf(path, &dir, &mut |t| working(t))? };
     let pdfium = pdfium()?;
     let doc = pdfium.load_pdf_from_file(&pdf, None).map_err(|e| format!("Không đọc được PDF: {e}"))?;
     let total = doc.pages().len() as usize;

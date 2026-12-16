@@ -9,6 +9,7 @@ pub mod state;
 pub mod web;
 pub mod layout;
 pub mod document;
+pub mod files;
 pub mod sheet;
 pub mod lunar;
 pub mod overlay;

@@ -36,7 +36,7 @@ pub struct Channel {
 }
 
 impl Channel {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self { buf: Mutex::new(VecDeque::with_capacity(MAX_BUFFER_SAMPLES)), gain: AtomicU32::new(0f32.to_bits()), peak: AtomicU32::new(0), taps: Mutex::new(vec![]) }
     }
 

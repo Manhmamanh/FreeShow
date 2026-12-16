@@ -69,7 +69,7 @@ pub fn format_number(v: f64) -> String {
 fn cell(d: &Data) -> Cell {
     let (text, number) = match d {
         Data::Empty => (String::new(), false),
-        Data::String(s) => (s.trim().to_string(), false),
+        Data::String(s) => (crate::files::nfc(s.trim()), false),
         Data::Int(i) => (group_digits(&i.to_string()), true),
         Data::Float(f) => (format_number(*f), true),
         Data::Bool(b) => ((if *b { "TRUE" } else { "FALSE" }).to_string(), false),
@@ -120,14 +120,14 @@ fn read_csv(path: &Path) -> Result<Vec<Table>, String> {
             csv_line(l, sep)
                 .into_iter()
                 .map(|t| {
-                    let t = t.trim().to_string();
+                    let t = crate::files::nfc(t.trim());
                     let number = !t.is_empty() && t.replace(['.', ',', '%', '-', ' '], "").chars().all(|c| c.is_ascii_digit());
                     Cell { text: t, number }
                 })
                 .collect()
         })
         .collect();
-    Ok(vec![Table { name: path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(), rows }])
+    Ok(vec![Table { name: crate::files::display_name(path), rows }])
 }
 
 fn read_tables(path: &Path) -> Result<Vec<Table>, String> {
@@ -314,7 +314,7 @@ pub fn render(path: &Path, w: u32, h: u32) -> Result<Vec<RgbaImage>, String> {
                 let mut img = RgbaImage::from_pixel(w, h, WHITE);
                 // title
                 let n = gi * chunks.len() + ci + 1;
-                let title = if several { t.name.clone() } else { path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default() };
+                let title = if several { t.name.clone() } else { crate::files::display_name(path) };
                 draw_text(&mut img, &fonts.bold, title_px, margin, margin + title_px, &fit_text(&fonts.bold, title_px, &title, wf * 0.7), NAVY);
                 if total > 1 {
                     let pg = format!("{n}/{total}");

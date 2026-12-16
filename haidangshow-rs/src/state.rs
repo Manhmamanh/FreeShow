@@ -336,7 +336,8 @@ impl MixerState {
     pub fn add_input(&mut self, name: impl Into<String>, kind: InputKind, source: impl Into<String>) -> u32 {
         let id = self.next_id;
         self.next_id += 1;
-        self.inputs.push(Input::new(id, name, kind, source));
+        let name: String = name.into();
+        self.inputs.push(Input::new(id, crate::files::nfc(&name), kind, source));
         if kind.has_picture() {
             if self.program.is_none() {
                 self.program = Some(id);
@@ -384,7 +385,12 @@ impl MixerState {
 
     pub fn load(path: &std::path::Path) -> Option<Self> {
         let text = std::fs::read_to_string(path).ok()?;
-        serde_json::from_str(&text).ok()
+        let mut state: Self = serde_json::from_str(&text).ok()?;
+        // names saved by older versions straight from macOS file names (decomposed accents)
+        for input in &mut state.inputs {
+            input.name = crate::files::nfc(&input.name);
+        }
+        Some(state)
     }
 
     pub fn save(&self, path: &std::path::Path) -> std::io::Result<()> {

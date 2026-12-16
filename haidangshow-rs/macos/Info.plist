@@ -15,5 +15,10 @@
 	<key>NSCameraUsageDescription</key><string>Haidangshow Mixer dùng camera làm nguồn hình.</string>
 	<key>NSAppleEventsUsageDescription</key><string>Haidangshow Mixer mở Keynote / PowerPoint / Word / Excel để chuyển bài thuyết trình sang trang hình.</string>
 	<key>NSMicrophoneUsageDescription</key><string>Haidangshow Mixer dùng micro để thu âm và ghi hình.</string>
+	<key>NSDesktopFolderUsageDescription</key><string>Haidangshow Mixer mở ảnh, video, bài thuyết trình bạn kéo vào từ Màn hình nền.</string>
+	<key>NSDocumentsFolderUsageDescription</key><string>Haidangshow Mixer mở ảnh, video, bài thuyết trình trong thư mục Tài liệu.</string>
+	<key>NSDownloadsFolderUsageDescription</key><string>Haidangshow Mixer mở ảnh, video, bài thuyết trình trong thư mục Tải về.</string>
+	<key>NSRemovableVolumesUsageDescription</key><string>Haidangshow Mixer mở file trên USB / ổ cứng rời.</string>
+	<key>NSNetworkVolumesUsageDescription</key><string>Haidangshow Mixer mở file trên ổ mạng.</string>
 </dict>
 </plist>
