@@ -68,7 +68,7 @@ Ghi chú:
 Ô nguồn chia theo nhóm: 📷 Camera & màn hình · 📊 Trình chiếu · 🎬 Video & ảnh · 👤 Khách mời · 🎤 Âm thanh.
 - Chip lọc phía trên: bấm 1 nhóm để chỉ xem nhóm đó; bấm tên nhóm để thu gọn (còn 1 dòng nút).
 - Mọi ô cao bằng nhau: ◀ ▶ (trang), ⟳ ▲ ▼ (web), 🔁 Lặp nằm đè trên hình. Số 1–9 vẫn theo thứ tự thêm nguồn.
-- **▦ Theo nhóm / ▭ 1 hàng**: chế độ 1 hàng xếp mọi nguồn trên một dải ngang (cuộn ngang), ô to theo chiều cao còn trống. Chip lọc nhóm vẫn dùng được.
+- **⊞ Theo nhóm / ➖ 1 hàng**: chế độ 1 hàng xếp mọi nguồn trên một dải ngang (cuộn ngang), ô to theo chiều cao còn trống. Chip lọc nhóm vẫn dùng được.
 
 ## Camera
 - Lần đầu dùng, macOS hỏi quyền Camera → bấm **OK**. Nếu đã lỡ từ chối: ô camera hiện nút **🔓 Mở quyền Camera** → bật Haidangshow Mixer.
@@ -106,7 +106,7 @@ Thêm: **Bảng đen / Bảng trắng** che Program để giảng bài, ⟲ hoà
 Đè lên Program, máy chiếu, bản ghi và NDI. Mỗi thẻ có công tắc Hiện/Ẩn.
 | Thẻ | Có gì |
 |---|---|
-| 🏆 Tỷ số | **Tên giải**, tên + màu 2 đội, **logo 2 đội + logo giải**, +/− điểm, hiệp/set, đổi bên; **đồng hồ trận** riêng (đếm lên/đếm ngược, hiệp 45/20/12/10 phút, bù giờ "+3"); 2 kiểu bảng: **1 thanh** (trên giữa) hoặc **2 dòng** (góc màn hình) |
+| 🏆 Tỷ số | **Chọn môn** (xem bảng dưới), **tên giải**, tên + màu 2 đội, **logo 2 đội + logo giải**, ↺ Hoàn tác, đổi bên; **đồng hồ trận** (bóng đá / bóng rổ: đếm lên/đếm ngược, bù giờ "+3"); 2 kiểu bảng: **1 thanh** (trên giữa) hoặc **2 dòng** (góc màn hình, hiện **cột từng set**) |
 | 👤 Tên khách | Họ tên + chức danh, trượt vào; màu riêng cho dòng chức danh |
 | 🕒 Giờ · Ngày · Âm lịch | Giờ (có/không giây), thứ + ngày dương, **âm lịch Việt Nam** (can chi, tháng nhuận), vị trí, **thời tiết** (Open-Meteo, miễn phí, tự cập nhật 15 phút) |
 | ⏱ Đồng hồ | Đếm ngược (1–30 phút hoặc mm:ss) / bấm giờ; đỏ khi sắp hết, nhấp nháy HẾT GIỜ; "Số thật to" |
@@ -114,19 +114,45 @@ Thêm: **Bảng đen / Bảng trắng** che Program để giảng bài, ⟲ hoà
 | 🖼 Logo | PNG trong suốt, 9 vị trí + lệch %, cỡ %, độ đậm |
 | 📱 Điều khiển từ xa | Xem mục dưới |
 
+### Tỷ số theo môn
+Nút **+** (hoặc chạm trên điện thoại) = bên đó **thắng pha bóng**: app tự cộng điểm, tự đóng set/ván, tự chuyển giao bóng (● vàng cạnh tên).
+
+| Môn | Luật mặc định (sửa được ở ⚙ Luật tính điểm) | Trên bảng |
+|---|---|---|
+| Bóng đá | Tỷ số, hiệp, đồng hồ trận | Thẻ đỏ cạnh tên |
+| Bóng rổ | +1 / +2 / +3, Q1–Q4, đếm ngược 10 phút | Lỗi đồng đội (F) |
+| Bóng chuyền | Set 25, set 5 tới 15, cách 2, best of 5 | Cột điểm từng set, số set thắng |
+| Tennis | 0-15-30-40-AD (hoặc golden point), game, set 6, tie-break 6-6, tuỳ chọn super tie-break 10 điểm | Cột game từng set |
+| Pickleball | Game 11, cách 2, best of 3; **side-out**: chỉ bên giao ghi điểm, người giao 1-2, mở đầu 0-0-2 (tắt được → rally) | "Gọi điểm 4-2-1" |
+| Cầu lông | Ván 21, cách 2, trần 30, best of 3 | Cột từng ván |
+| Bóng bàn | Ván 11, cách 2, best of 5, đổi giao mỗi 2 quả (10-10: mỗi quả) | Cột từng ván |
+
+Ở set quyết định, *Set kế ▶* đóng set ngay theo tỷ số hiện tại (bỏ cuộc, trọng tài quyết). Hết trận hiện **KẾT THÚC**.
+
 **🎨 Kiểu** (mở trong từng thẻ): font, cỡ (40–250%), màu chữ / nền / nhấn, độ đậm nền (0 = chỉ chữ, có bóng chữ), bo góc, đổ bóng, **9 vị trí** + lệch ngang/dọc theo %.
 - Font có sẵn, đủ dấu tiếng Việt: Be Vietnam Pro, Inter, Roboto Condensed (thể thao), Oswald (tiêu đề), Montserrat, Noto Serif; hoặc **Font từ file** .ttf/.otf.
 - **🎨 Mẫu nhanh**: F88 (xanh #003A70 · cam #F37021), Thể thao, Bản tin, Tối giản, Sang trọng — áp cho mọi lớp phủ một lần.
 - Lớp phủ chỉ vẽ lại khi có thay đổi (đồng hồ: 1 lần/giây); phần tĩnh được giữ sẵn nên chữ chạy chỉ tốn ~2 ms/khung 1080p.
 
 ## Điều khiển từ xa (điện thoại, Companion, Stream Deck, app tỷ số…)
-Lớp phủ → 📱 Điều khiển từ xa → bật. Quét **mã QR** bằng điện thoại cùng Wi-Fi/LAN → trang điều khiển: CUT/AUTO/FTB, chọn nguồn, đổi trang, tỷ số, đồng hồ, tên khách, chữ chạy, bật/tắt lớp phủ, laser/tiêu điểm.
+Lớp phủ → 📱 Điều khiển từ xa → bật, chọn trang rồi quét **mã QR** bằng điện thoại cùng Wi-Fi/LAN:
+- **Bảng điều khiển** (`/`): CUT/AUTO/FTB, chọn nguồn, đổi trang, tỷ số, đồng hồ, tên khách, chữ chạy, bật/tắt lớp phủ, laser/tiêu điểm.
+- **Chấm điểm** (`/score`): 2 ô lớn, **chạm bên thắng pha bóng**; ↺ Hoàn tác, −1, đổi giao, set kế, đổi bên, trận mới; chọn môn, sửa tên đội/giải/luật. Bóng rổ có +2/+3/lỗi, bóng đá có thẻ đỏ + đồng hồ. Nhiều điện thoại mở cùng lúc được (trọng tài + bàn kỹ thuật), tất cả đồng bộ.
+- **Lớp phủ OBS** (`/overlay`): trang nền trong suốt cho OBS Browser Source (1920 × 1080) — xem mục Livestream.
 
 API cho phần mềm khác (GET, mọi lệnh cần `k=` mã truy cập hiện trong app; nút *Copy API mẫu*):
 ```
 http://IP:8090/api/state?k=MA                                  trạng thái (JSON)
 http://IP:8090/api/cmd?k=MA&action=score&team=a&delta=1        +1 điểm đội A (team=b, delta=-1, set=3)
-http://IP:8090/api/cmd?k=MA&action=score_reset
+http://IP:8090/api/cmd?k=MA&action=point&team=a                đội A thắng pha bóng (tự tính set, giao bóng)
+http://IP:8090/api/cmd?k=MA&action=undo                        hoàn tác thao tác tính điểm
+http://IP:8090/api/cmd?k=MA&action=next_set                    đóng set / ván hiện tại
+http://IP:8090/api/cmd?k=MA&action=serve&team=b                giao bóng cho B (bỏ team = đổi bên giao)
+http://IP:8090/api/cmd?k=MA&action=swap                        đổi bên (tên, màu, logo, điểm, set)
+http://IP:8090/api/cmd?k=MA&action=sport&name=volleyball       football|basketball|volleyball|tennis|pickleball|badminton|tabletennis|other
+http://IP:8090/api/cmd?k=MA&action=rules&best_of=5&points=25&last=15   cap=30, side_out=1, doubles=1, golden=1
+http://IP:8090/api/cmd?k=MA&action=foul&team=a                 lỗi đồng đội bóng rổ (delta=-1); red = thẻ đỏ bóng đá
+http://IP:8090/api/cmd?k=MA&action=score_reset                 trận mới
 http://IP:8090/api/cmd?k=MA&action=show&item=score&on=toggle   item: logo|info|timer|score|lower|ticker|all; on: 1|0|toggle
 http://IP:8090/api/cmd?k=MA&action=lower&name=Nguyễn%20Văn%20A&title=Giám%20đốc
 http://IP:8090/api/cmd?k=MA&action=set&key=ticker.text&value=...  key: lower.name|lower.title|ticker.text|ticker.label|score.team_a|score.team_b|score.period|score.league|score.added|score.a|score.b|info.place|timer.label|timer.duration
@@ -139,6 +165,22 @@ http://IP:8090/api/cmd?k=MA&action=page&delta=1
 http://IP:8090/api/cmd?k=MA&action=ink&tool=laser              tool: off|pointer|laser|spotlight|zoom|pen|highlighter|chalk|eraser; op=clear|undo
 ```
 Bitfocus Companion: module *Generic HTTP* → GET URL ở trên. Đổi mã truy cập thì link cũ hết hiệu lực.
+
+`/api/state` có thêm mục `board` (môn, điểm đang hiện "AD"/"40", set, set thắng, bên giao, gọi điểm pickleball, người thắng) để app/đồ hoạ khác dùng.
+
+## 📡 Livestream & OBS (chân trang → Livestream, hoặc nút 📡 LIVE cạnh REC)
+- **Nơi phát**: YouTube (rtmp://a.rtmp.youtube.com/live2), Facebook (rtmps://live-api-s.facebook.com:443/rtmp/), TikTok (dán Server URL + khoá từ TikTok LIVE Producer — tài khoản cần đủ điều kiện live bằng phần mềm), RTMP khác (Twitch, Restream, máy chủ riêng). Bật nhiều nơi cùng lúc được. Dán cả URL đầy đủ vào ô khoá cũng được.
+- **Mã hoá 1 lần, phát nhiều nơi** (FFmpeg tee): thêm nơi phát chỉ tốn mạng, không tốn CPU/GPU. Mac dùng chip mã hoá Apple (VideoToolbox), CBR, keyframe 2 s, không B-frame — đúng khuyến nghị YouTube/Facebook. Program chỉ đọc từ GPU **1 lần/khung** rồi chia cho REC, NDI và livestream.
+- **Chất lượng**: 1080p 6 Mbps · 1080p 4,5 Mbps · 720p 3 Mbps · 480p 1,2 Mbps (4G). App ghi *Upload cần ≥ … Mbps* theo số nơi phát.
+- **Tự nối lại** khi rớt mạng (2 s, 4 s… tối đa 30 s). Trạng thái: thời gian LIVE, tốc độ (< 0,95x = máy/mạng không kịp), khung rớt, nơi phát lỗi.
+- Khoá luồng chỉ lưu trên máy, hiện dạng ••••, và bị che trong mọi thông báo lỗi.
+
+**Kết nối OBS** (để OBS phát / ghép thêm cảnh):
+1. **UDP (khuyên dùng, cùng máy hoặc cùng LAN)**: bật *Gửi Program vào OBS* → trong OBS: Nguồn **+** → **Media Source** → bỏ *Local File* → Input `udp://127.0.0.1:9000`, Input Format `mpegts`. OBS ở máy khác: nhập IP máy OBS. Có thể vừa phát YouTube vừa gửi OBS.
+2. **NDI**: ⚙ Cài đặt → NDI → bật; OBS cài plugin DistroAV → nguồn NDI "Haidangshow Program".
+3. **Chỉ lớp phủ** (tỷ số, tên khách, giờ… nền trong suốt): bật Điều khiển từ xa → chọn *Lớp phủ OBS* → Copy link → OBS: Nguồn **+** → **Browser**, dán link, 1920 × 1080. Ảnh chỉ được tạo khi có trang đang mở (không tốn tài nguyên lúc bình thường), cập nhật ~8 lần/giây — chữ chạy nên dùng cách 1 hoặc 2 nếu cần mượt.
+
+FFmpeg đóng gói không có SRT, nên dùng UDP/NDI để vào OBS.
 
 ## Xuất hình (Cài đặt → Xuất hình)
 - **Sơ đồ màn hình**: các màn hình vẽ đúng vị trí thật, số to, độ phân giải, nhãn *chính*; **bấm vào màn hình** → Program tự mở toàn màn hình trên đó. Chọn *Cửa sổ thường* để tự kéo.
@@ -162,6 +204,7 @@ Bitfocus Companion: module *Generic HTTP* → GET URL ở trên. Đổi mã truy
 ## Chưa có (giai đoạn sau)
 - Máy chủ TURN cho khách ở mạng quá chặt.
 - Replay.
+- Livestream đã test thật với máy chủ RTMP + đầu nhận UDP cục bộ (Linux, x264); chưa phát thử lên YouTube/Facebook/TikTok thật và chưa chạy VideoToolbox trên Mac.
 - NDI, quay cửa sổ, nhận diện màn hình và thời tiết chưa thử trên máy thật (container build là Linux, không có Internet ra ngoài) — cần anh test và báo lỗi.
 
 ## Dev

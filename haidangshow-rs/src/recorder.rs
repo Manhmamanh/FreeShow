@@ -25,6 +25,32 @@ pub struct RecordConfig {
     pub video_bitrate_kbps: u32,
 }
 
+/// live encoder figures (from FFmpeg -progress)
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Progress {
+    /// output bitrate of one copy, kbit/s
+    pub kbps: f32,
+    /// 1.0 = real time; below ~0.95 the machine or the network cannot keep up
+    pub speed: f32,
+    pub frames: u64,
+    pub dropped: u64,
+    /// outputs that failed (tee): "#1 …"
+    pub failed: Vec<String>,
+}
+
+/// how one FFmpeg process is fed and ended
+struct Spawn {
+    width: u32,
+    height: u32,
+    fps: u32,
+    audio_kbps: u32,
+    /// everything after the inputs: encoders, muxer, destination
+    output: Vec<String>,
+    path: PathBuf,
+    /// live: parse -progress, hide these secrets in messages, give up stopping sooner
+    live: Option<(Arc<Mutex<Progress>>, Vec<String>)>,
+}
+
 pub struct Recorder {
     latest: Arc<Mutex<Option<Arc<Vec<u8>>>>>,
     stop: Arc<AtomicBool>,
@@ -36,6 +62,16 @@ pub struct Recorder {
     started: Instant,
     pub path: PathBuf,
     error: Arc<Mutex<Option<String>>>,
+    stop_wait: Duration,
+}
+
+/// hide stream keys in what is shown or logged
+pub fn mask(line: &str, secrets: &[String]) -> String {
+    let mut l = line.to_string();
+    for s in secrets.iter().filter(|s| s.len() >= 4) {
+        l = l.replace(s.as_str(), "••••");
+    }
+    l
 }
 
 fn black_i420(w: u32, h: u32) -> Vec<u8> {
@@ -46,7 +82,7 @@ fn black_i420(w: u32, h: u32) -> Vec<u8> {
     v
 }
 
-fn video_encoder_args(bitrate_kbps: u32, fps: u32) -> Vec<String> {
+pub(crate) fn video_encoder_args(bitrate_kbps: u32, fps: u32) -> Vec<String> {
     let b = format!("{bitrate_kbps}k");
     let gop = (fps * 2).to_string();
     if cfg!(target_os = "macos") {
@@ -63,8 +99,21 @@ impl Recorder {
         if let Some(dir) = cfg.path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| format!("Không tạo được thư mục ghi: {e}"))?;
         }
+        let mut output = video_encoder_args(cfg.video_bitrate_kbps, cfg.fps);
+        output.extend(["-pix_fmt", "yuv420p", "-movflags", "+faststart"].map(String::from));
+        output.push(cfg.path.to_string_lossy().into_owned());
+        Self::spawn(Spawn { width: cfg.width, height: cfg.height, fps: cfg.fps, audio_kbps: 192, output, path: cfg.path, live: None }, audio)
+    }
+
+    /// live encoder: same feeding as a recording, `output` = encoder + muxer arguments
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn start_live(width: u32, height: u32, fps: u32, audio_kbps: u32, output: Vec<String>, progress: Arc<Mutex<Progress>>, secrets: Vec<String>, audio: Option<Receiver<Block>>) -> Result<Self, String> {
+        Self::spawn(Spawn { width, height, fps, audio_kbps, output, path: PathBuf::from("live"), live: Some((progress, secrets)) }, audio)
+    }
+
+    fn spawn(sp: Spawn, audio: Option<Receiver<Block>>) -> Result<Self, String> {
         let mut cmd = ffmpeg::command().ok_or("Chưa có FFmpeg")?;
-        let (w, h, fps) = (cfg.width, cfg.height, cfg.fps);
+        let (w, h, fps) = (sp.width, sp.height, sp.fps);
         cmd.args(["-y", "-thread_queue_size", "512", "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", &format!("{w}x{h}"), "-r", &fps.to_string(), "-i", "pipe:0"]);
         let fifo = if audio.is_some() {
             let path = make_fifo("rec-audio")?;
@@ -75,25 +124,55 @@ impl Recorder {
         };
         cmd.args(["-map", "0:v"]);
         if fifo.is_some() {
-            cmd.args(["-map", "1:a", "-c:a", "aac", "-b:a", "192k"]);
+            cmd.args(["-map", "1:a", "-c:a", "aac", "-b:a", &format!("{}k", sp.audio_kbps), "-ar", "48000"]);
         }
-        cmd.args(video_encoder_args(cfg.video_bitrate_kbps, fps));
-        cmd.args(["-pix_fmt", "yuv420p", "-movflags", "+faststart"]).arg(&cfg.path);
+        if sp.live.is_some() {
+            cmd.args(["-progress", "pipe:1", "-stats_period", "1"]);
+        }
+        cmd.args(&sp.output);
 
-        let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().map_err(|e| format!("Không chạy được FFmpeg: {e}"))?;
+        let live = sp.live.is_some();
+        let mut child = cmd.stdin(Stdio::piped()).stdout(if live { Stdio::piped() } else { Stdio::null() }).stderr(Stdio::piped()).spawn().map_err(|e| format!("Không chạy được FFmpeg: {e}"))?;
         let error = Arc::new(Mutex::new(None));
+        let secrets = sp.live.as_ref().map(|l| l.1.clone()).unwrap_or_default();
         {
             let stderr = child.stderr.take().unwrap();
             let error = error.clone();
+            let progress = sp.live.as_ref().map(|l| l.0.clone());
+            let secrets = secrets.clone();
             std::thread::spawn(move || {
                 use std::io::BufRead;
                 for line in std::io::BufReader::new(stderr).lines().map_while(Result::ok) {
-                    log::warn!("ffmpeg rec: {line}");
+                    let line = mask(&line, &secrets);
+                    log::warn!("ffmpeg {}: {line}", if live { "live" } else { "rec" });
+                    if let (Some(p), Some(i)) = (&progress, line.find("Slave muxer #")) {
+                        let mut p = p.lock().unwrap();
+                        if p.failed.len() < 8 {
+                            p.failed.push(line[i + 12..].to_string());
+                        }
+                    }
                     *error.lock().unwrap() = Some(line);
                 }
             });
         }
-
+        if let (Some(stdout), Some((progress, _))) = (child.stdout.take(), &sp.live) {
+            let progress = progress.clone();
+            std::thread::spawn(move || {
+                use std::io::BufRead;
+                for line in std::io::BufReader::new(stdout).lines().map_while(Result::ok) {
+                    let Some((k, v)) = line.split_once('=') else { continue };
+                    let mut p = progress.lock().unwrap();
+                    match k {
+                        "bitrate" => p.kbps = v.trim().trim_end_matches("kbits/s").trim().parse().unwrap_or(p.kbps),
+                        "speed" => p.speed = v.trim().trim_end_matches('x').trim().parse().unwrap_or(p.speed),
+                        "frame" => p.frames = v.trim().parse().unwrap_or(p.frames),
+                        "drop_frames" => p.dropped = v.trim().parse().unwrap_or(p.dropped),
+                        _ => {}
+                    }
+                }
+            });
+        }
+        let cfg_path = sp.path;
         let latest: Arc<Mutex<Option<Arc<Vec<u8>>>>> = Arc::new(Mutex::new(None));
         let stop = Arc::new(AtomicBool::new(false));
         let frames_written = Arc::new(AtomicU64::new(0));
@@ -162,7 +241,8 @@ impl Recorder {
             _ => None,
         };
 
-        Ok(Self { latest, stop, frames_written, video_thread: Some(video_thread), audio_thread, child: Some(child), fifo, started, path: cfg.path, error })
+        let stop_wait = Duration::from_secs(if live { 5 } else { 60 });
+        Ok(Self { latest, stop, frames_written, video_thread: Some(video_thread), audio_thread, child: Some(child), fifo, started, path: cfg_path, error, stop_wait })
     }
 
     /// newest picture (I420 of the configured size); the writer repeats it until a new one comes
@@ -208,7 +288,7 @@ impl Recorder {
         let mut ok = true;
         if let Some(mut child) = self.child.take() {
             // FFmpeg writes the end of the MP4 after both inputs ended
-            let deadline = Instant::now() + Duration::from_secs(60);
+            let deadline = Instant::now() + self.stop_wait;
             loop {
                 match child.try_wait() {
                     Ok(Some(status)) => {

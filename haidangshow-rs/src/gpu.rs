@@ -42,6 +42,8 @@ pub struct Plan {
     pub record: Option<FrameSlot>,
     /// NDI output: same program frames for the NDI sender
     pub ndi: Option<FrameSlot>,
+    /// livestream encoder: same program frames
+    pub stream: Option<FrameSlot>,
     /// full-frame transparent pictures laid over everything (graphics, presenter ink)
     pub overlays: Vec<u32>,
     /// presenter zoom: the part of the program shown (x0, y0, x1, y1, 0..1)
@@ -555,10 +557,11 @@ impl Compositor {
         self.draw_program(&mut encoder, &plan);
         self.queue.submit([encoder.finish()]);
 
-        if plan.record.is_some() || plan.ndi.is_some() {
+        if plan.record.is_some() || plan.ndi.is_some() || plan.stream.is_some() {
+            // one read-back shared by REC, NDI and the livestream
             if let Some(frame) = self.read_program_i420() {
                 let frame = Arc::new(frame);
-                for slot in plan.record.iter().chain(plan.ndi.iter()) {
+                for slot in plan.record.iter().chain(plan.ndi.iter()).chain(plan.stream.iter()) {
                     *slot.lock().unwrap() = Some(frame.clone());
                 }
             }

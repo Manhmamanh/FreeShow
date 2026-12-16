@@ -232,6 +232,8 @@ pub struct Settings {
     pub remote_port: u16,
     /// access key carried by every remote request
     pub remote_key: String,
+    /// livestream destinations (keys stay on this machine)
+    pub stream: crate::stream::StreamSettings,
 }
 
 impl Default for Settings {
@@ -252,6 +254,7 @@ impl Default for Settings {
             remote_enabled: false,
             remote_port: 8090,
             remote_key: String::new(),
+            stream: Default::default(),
         }
     }
 }

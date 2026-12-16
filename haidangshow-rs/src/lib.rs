@@ -3,6 +3,7 @@
 pub mod audio;
 pub mod ffmpeg;
 pub mod recorder;
+pub mod stream;
 pub mod source;
 pub mod state;
 pub mod web;
@@ -11,6 +12,7 @@ pub mod document;
 pub mod sheet;
 pub mod lunar;
 pub mod overlay;
+pub mod sport;
 pub mod remote;
 pub mod weather;
 pub mod gpu;

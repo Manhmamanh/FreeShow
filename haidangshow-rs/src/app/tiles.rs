@@ -72,10 +72,10 @@ impl App {
         let one_row = self.state.settings.tiles_one_row;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            if chip(ui, "▦ Theo nhóm", !one_row) {
+            if chip(ui, "⊞ Theo nhóm", !one_row) {
                 self.state.settings.tiles_one_row = false;
             }
-            if chip(ui, "▭ 1 hàng", one_row) {
+            if chip(ui, "➖ 1 hàng", one_row) {
                 self.state.settings.tiles_one_row = true;
             }
             ui.add(egui::Separator::default().vertical().spacing(8.0));

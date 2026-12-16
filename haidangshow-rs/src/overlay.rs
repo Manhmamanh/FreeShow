@@ -9,6 +9,7 @@
 use crate::gpu::now_secs;
 use crate::lunar;
 use crate::source::{FramePusher, Source};
+pub use crate::sport::{Rules, Sport};
 use ab_glyph::{point, Font, FontArc, Glyph, PxScale, ScaleFont};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -306,6 +307,23 @@ pub struct Score {
     pub added: String,
     pub layout: ScoreLayout,
     pub style: Style,
+    /// sport and its rules (sets, games, serve…), see sport.rs
+    pub sport: Sport,
+    pub rules: Rules,
+    /// finished sets / games: [team A, team B] (tennis: games of each set)
+    pub sets: Vec<[i32; 2]>,
+    /// tennis: games of the set being played (score_a/score_b are then the points)
+    pub games: [i32; 2],
+    /// who serves: 0 nobody, 1 team A, 2 team B
+    pub serve: u8,
+    /// pickleball doubles: server 1 or 2
+    pub server_no: u8,
+    /// who served first in this set / game (table tennis rotation, tennis tie-break)
+    pub first_serve: u8,
+    /// basketball team fouls
+    pub fouls: [i32; 2],
+    /// football red cards
+    pub red: [i32; 2],
 }
 
 impl Default for Score {
@@ -329,6 +347,15 @@ impl Default for Score {
             added: String::new(),
             layout: ScoreLayout::Bar,
             style: Style::at(Corner::TopCenter),
+            sport: Sport::Football,
+            rules: Sport::Football.rules(),
+            sets: vec![],
+            games: [0, 0],
+            serve: 0,
+            server_no: 1,
+            first_serve: 1,
+            fouls: [0, 0],
+            red: [0, 0],
         }
     }
 }
@@ -683,14 +710,84 @@ pub struct OverlayRenderer {
     stop: Arc<AtomicBool>,
 }
 
+/// picture number, width, height, premultiplied RGBA (None = nothing shown)
+type TapFrame = (u64, u32, u32, Option<Arc<Vec<u8>>>);
+
+/// the overlay picture for pages outside the app (OBS Browser Source). It costs nothing until a
+/// page asks: then each new picture is copied once per request and turned into a PNG on demand.
+#[derive(Default)]
+pub struct OverlayTap {
+    /// a page asked within the last seconds (now_secs)
+    want_until: Mutex<f64>,
+    /// a page waits for a newer picture
+    pending: AtomicBool,
+    /// latest picture: number, size, premultiplied RGBA (None = nothing shown)
+    frame: Mutex<Option<TapFrame>>,
+    png: Mutex<Option<(u64, Arc<Vec<u8>>)>>,
+    counter: std::sync::atomic::AtomicU64,
+}
+
+impl OverlayTap {
+    fn wanted(&self) -> bool {
+        now_secs() < *self.want_until.lock().unwrap()
+    }
+
+    fn needs_frame(&self) -> bool {
+        self.wanted() && (self.pending.load(Ordering::Relaxed) || self.frame.lock().unwrap().is_none())
+    }
+
+    fn put(&self, w: u32, h: u32, rgba_premul: Option<Arc<Vec<u8>>>) {
+        let n = self.counter.fetch_add(1, Ordering::Relaxed) + 1;
+        *self.frame.lock().unwrap() = Some((n, w, h, rgba_premul));
+        self.pending.store(false, Ordering::Relaxed);
+    }
+
+    /// newest picture as PNG, unless the page already has picture `have`; None = nothing new yet
+    pub fn png(&self, have: u64) -> Option<(u64, Arc<Vec<u8>>)> {
+        *self.want_until.lock().unwrap() = now_secs() + 5.0;
+        self.pending.store(true, Ordering::Relaxed);
+        let (n, w, h, data) = self.frame.lock().unwrap().clone()?;
+        if n == have {
+            return None;
+        }
+        if let Some((pn, png)) = self.png.lock().unwrap().as_ref() {
+            if *pn == n {
+                return Some((n, png.clone()));
+            }
+        }
+        let mut out = Vec::new();
+        let (w, h, raw) = match data {
+            Some(d) => {
+                let mut v = d.as_ref().clone();
+                for px in v.chunks_exact_mut(4) {
+                    let a = px[3] as u32;
+                    if a > 0 && a < 255 {
+                        for c in &mut px[..3] {
+                            *c = ((*c as u32 * 255 + a / 2) / a).min(255) as u8;
+                        }
+                    }
+                }
+                (w, h, v)
+            }
+            None => (1, 1, vec![0; 4]),
+        };
+        let enc = image::codecs::png::PngEncoder::new_with_quality(&mut out, image::codecs::png::CompressionType::Fast, image::codecs::png::FilterType::NoFilter);
+        image::ImageEncoder::write_image(enc, &raw, w, h, image::ExtendedColorType::Rgba8).ok()?;
+        let png = Arc::new(out);
+        *self.png.lock().unwrap() = Some((n, png.clone()));
+        Some((n, png))
+    }
+}
+
 impl OverlayRenderer {
-    pub fn start(width: u32, height: u32, fps: u32) -> Self {
+    pub fn start(width: u32, height: u32, fps: u32, tap: Arc<OverlayTap>) -> Self {
         let (source, pusher) = Source::pushed(width, height);
         let scene: SceneSlot = Arc::new((Mutex::new((Scene::default(), 0)), Condvar::new()));
         let visible = Arc::new(AtomicBool::new(false));
         let stop = Arc::new(AtomicBool::new(false));
         let (sc, vis, st) = (scene.clone(), visible.clone(), stop.clone());
-        std::thread::Builder::new().name("overlay".into()).spawn(move || run(pusher, width, height, fps, sc, vis, st)).expect("overlay thread");
+        *tap.frame.lock().unwrap() = None;
+        std::thread::Builder::new().name("overlay".into()).spawn(move || run(pusher, width, height, fps, sc, vis, st, tap)).expect("overlay thread");
         Self { source: Arc::new(source), width, height, fps, scene, last: Scene::default(), visible, stop }
     }
 
@@ -719,8 +816,10 @@ impl Drop for OverlayRenderer {
     }
 }
 
-fn run(pusher: FramePusher, w: u32, h: u32, fps: u32, scene: SceneSlot, visible: Arc<AtomicBool>, stop: Arc<AtomicBool>) {
+#[allow(clippy::too_many_arguments)]
+fn run(pusher: FramePusher, w: u32, h: u32, fps: u32, scene: SceneSlot, visible: Arc<AtomicBool>, stop: Arc<AtomicBool>, tap: Arc<OverlayTap>) {
     let mut painter = Painter::new(w, h);
+    let mut last_rgba: Option<Arc<Vec<u8>>> = None;
     let mut last_key = None;
     let fps = fps.clamp(10, 60) as f64;
     while !stop.load(Ordering::Relaxed) {
@@ -733,17 +832,31 @@ fn run(pusher: FramePusher, w: u32, h: u32, fps: u32, scene: SceneSlot, visible:
         let clock = local_now();
         // redraw when the scene changed, when a shown text changed (clocks), every frame for motion
         let key = (gen, tick_text(&s, now, clock), if animating { (now * fps) as i64 } else { 0 });
-        if last_key.as_ref() != Some(&key) {
+        let changed = last_key.as_ref() != Some(&key);
+        if changed {
             last_key = Some(key);
             if s.visible() {
                 let rgba = painter.render(&s, now, clock);
+                last_rgba = tap.wanted().then(|| Arc::new(rgba.clone()));
                 pusher.push_rgba_premul(rgba);
                 visible.store(true, Ordering::Relaxed);
             } else {
+                last_rgba = None;
                 visible.store(false, Ordering::Relaxed);
             }
         }
-        let wait = if animating { Duration::from_secs_f64(1.0 / fps) } else { Duration::from_millis(100) };
+        // a page (OBS Browser Source) waits for the picture; forget it when nobody watches
+        if !tap.wanted() {
+            if tap.frame.lock().unwrap().take().is_some() {
+                last_rgba = None;
+            }
+        } else if tap.needs_frame() && (changed || tap.frame.lock().unwrap().is_none()) {
+            if s.visible() && last_rgba.is_none() {
+                last_rgba = Some(Arc::new(painter.render(&s, now, clock)));
+            }
+            tap.put(w, h, if s.visible() { last_rgba.clone() } else { None });
+        }
+        let wait = if animating || tap.needs_frame() { Duration::from_secs_f64(1.0 / fps) } else { Duration::from_millis(100) };
         let g = scene.0.lock().unwrap();
         if g.1 == gen && !stop.load(Ordering::Relaxed) {
             let _ = scene.1.wait_timeout(g, wait);
@@ -1004,6 +1117,9 @@ impl Painter {
     }
 
     fn rect(pm: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, r: f32, c: Color) {
+        if w < 0.5 || h < 0.5 {
+            return;
+        }
         if let Some(p) = rounded(x, y, w, h, r) {
             pm.fill_path(&p, &paint(c), FillRule::Winding, Transform::identity(), None);
         }
@@ -1205,21 +1321,78 @@ impl Painter {
         }
     }
 
-    /// "Hiệp 1 · 23:15 +2" under the score
-    fn score_sub(scene: &Scene, now: f64) -> String {
+    /// "Hiệp 1 · 23:15 +2" under the score (bar layout: also the finished sets)
+    fn score_sub(scene: &Scene, now: f64, with_sets: bool) -> String {
         let sc = &scene.overlays.score;
         let mut parts: Vec<String> = vec![];
-        if !sc.period.trim().is_empty() {
-            parts.push(sc.period.trim().to_string());
+        let period = sc.period_label();
+        if !period.is_empty() {
+            parts.push(period);
         }
-        if sc.clock {
+        if sc.clock && !sc.sport.has_sets() {
             let mut t = scene.match_clock.match_display(sc, now);
             if !sc.added.trim().is_empty() {
                 t = format!("{t}  {}", sc.added.trim());
             }
             parts.push(t);
         }
+        if sc.sport == Sport::Basketball && (sc.fouls[0] > 0 || sc.fouls[1] > 0) {
+            parts.push(format!("Lỗi {}–{}", sc.fouls[0], sc.fouls[1]));
+        }
+        if let Some(call) = sc.call() {
+            parts.push(call);
+        }
+        if with_sets && !sc.sets.is_empty() {
+            parts.push(sc.sets.iter().map(|s| format!("{}-{}", s[0], s[1])).collect::<Vec<_>>().join("  "));
+        }
         parts.join("  ·  ")
+    }
+
+    /// serve ball: yellow dot with a dark ring
+    fn serve_dot(pm: &mut Pixmap, cx: f32, cy: f32, r: f32) {
+        if let Some(c) = PathBuilder::from_circle(cx, cy, r) {
+            pm.fill_path(&c, &paint(Color::from_rgba8(0x10, 0x14, 0x1c, 200)), FillRule::Winding, Transform::identity(), None);
+        }
+        if let Some(c) = PathBuilder::from_circle(cx, cy, r * 0.78) {
+            pm.fill_path(&c, &paint(Color::from_rgba8(0xff, 0xd6, 0x00, 255)), FillRule::Winding, Transform::identity(), None);
+        }
+    }
+
+    /// width of the marks next to a name (serve dot, red cards)
+    fn marks_w(sc: &Score, team: usize, s: f32) -> f32 {
+        let mut w = 0.0;
+        if sc.sport.has_sets() {
+            w += 22.0 * s;
+        }
+        let red = sc.red[team].clamp(0, 4) as f32;
+        if red > 0.0 {
+            w += red * 13.0 * s + 6.0 * s;
+        }
+        w
+    }
+
+    /// serve dot / red cards from x (left to right), vertically centred on cy
+    fn draw_marks(pm: &mut Pixmap, sc: &Score, team: usize, x: f32, cy: f32, s: f32) {
+        let mut x = x;
+        if sc.sport.has_sets() {
+            if sc.serve as usize == team + 1 {
+                Self::serve_dot(pm, x + 10.0 * s, cy, 8.0 * s);
+            }
+            x += 22.0 * s;
+        }
+        for _ in 0..sc.red[team].clamp(0, 4) {
+            Self::rect(pm, x + 3.0 * s, cy - 9.0 * s, 10.0 * s, 18.0 * s, 2.0 * s, Color::from_rgba8(0xe5, 0x29, 0x3f, 255));
+            x += 13.0 * s;
+        }
+    }
+
+    /// the small number next to the score in the bar: tennis games, sets won
+    fn bar_small(sc: &Score) -> Option<[i32; 2]> {
+        match sc.sport {
+            Sport::Tennis => Some(sc.games),
+            sp if sp.has_sets() => Some(sc.sets_won()),
+            _ => None,
+        }
     }
 
     fn draw_score_bar(&mut self, pm: &mut Pixmap, scene: &Scene, now: f64, margin: f32, res: Reserve) {
@@ -1230,17 +1403,22 @@ impl Painter {
         let h = 64.0 * s;
         let name_px = 30.0 * s;
         let score_px = 42.0 * s;
+        let small_px = 30.0 * s;
         let logo_box = h * 0.74;
         let has_logo = [!sc.logo_a.trim().is_empty(), !sc.logo_b.trim().is_empty()];
         let logo_room = if has_logo[0] || has_logo[1] { logo_box + 12.0 * s } else { 0.0 };
-        let name_w = Self::text_width(&f.bold, name_px, &sc.team_a).max(Self::text_width(&f.bold, name_px, &sc.team_b)).max(110.0 * s) + 44.0 * s + logo_room;
-        let score_w = (Self::text_width(&f.bold, score_px, &sc.score_a.to_string()).max(Self::text_width(&f.bold, score_px, &sc.score_b.to_string())) + 34.0 * s).max(70.0 * s);
-        let total = name_w * 2.0 + score_w * 2.0 + 6.0 * s;
+        let marks = Self::marks_w(&sc, 0, s).max(Self::marks_w(&sc, 1, s));
+        let name_w = Self::text_width(&f.bold, name_px, &sc.team_a).max(Self::text_width(&f.bold, name_px, &sc.team_b)).max(110.0 * s) + 44.0 * s + logo_room + marks;
+        let labels = [sc.point_label(0), sc.point_label(1)];
+        let score_w = (Self::text_width(&f.bold, score_px, &labels[0]).max(Self::text_width(&f.bold, score_px, &labels[1])).max(Self::text_width(&f.bold, score_px, "0")) + 34.0 * s).max(70.0 * s);
+        let small = Self::bar_small(&sc);
+        let small_w = if small.is_some() { 46.0 * s } else { 0.0 };
+        let total = name_w * 2.0 + small_w * 2.0 + score_w * 2.0 + 6.0 * s;
         // competition strip on top
         let league_px = 20.0 * s;
         let has_league = !sc.league.trim().is_empty() || !sc.league_logo.trim().is_empty();
         let league_h = if has_league { 34.0 * s } else { 0.0 };
-        let sub = Self::score_sub(scene, now);
+        let sub = Self::score_sub(scene, now, true);
         let sub_px = 22.0 * s;
         let sub_h = if sub.is_empty() { 0.0 } else { sub_px * 1.5 };
         let block_h = league_h + h + sub_h;
@@ -1266,13 +1444,14 @@ impl Painter {
         // team colour strips
         Self::rect(pm, x0, y + h - 7.0 * s, name_w, 7.0 * s, 0.0, rgba(sc.color_a, 1.0));
         Self::rect(pm, x0 + total - name_w, y + h - 7.0 * s, name_w, 7.0 * s, 0.0, rgba(sc.color_b, 1.0));
-        // logos + names
+        // logos + names + serve / cards on the inner side
         let ty = y + (h - 7.0 * s - name_px * 1.2) / 2.0;
+        let mid = y + (h - 7.0 * s) / 2.0;
         let text = rgba(st.text, 1.0);
         for (n, (name, logo)) in [(&sc.team_a, &sc.logo_a), (&sc.team_b, &sc.logo_b)].into_iter().enumerate() {
             let area_x = if n == 0 { x0 } else { x0 + total - name_w };
             let mut nx0 = area_x;
-            let mut nw = name_w;
+            let mut nw = name_w - marks;
             if has_logo[n] {
                 if let Some((iw, ih)) = self.image_size(logo, logo_box, logo_box) {
                     let lx = if n == 0 { area_x + 12.0 * s + (logo_box - iw) / 2.0 } else { area_x + name_w - 12.0 * s - logo_box + (logo_box - iw) / 2.0 };
@@ -1283,19 +1462,36 @@ impl Painter {
                     nx0 += logo_room;
                 }
             }
+            if n == 1 {
+                nx0 += marks;
+            }
+            if marks > 0.0 {
+                let mw = Self::marks_w(&sc, n, s);
+                let mx = if n == 0 { area_x + name_w - mw - 4.0 * s } else { area_x + 4.0 * s };
+                Self::draw_marks(pm, &sc, n, mx, mid, s);
+            }
             let tw = Self::text_width(&f.bold, name_px, name);
             Self::label(pm, st, &f.bold, name_px, nx0 + (nw - tw) / 2.0, ty, name, text, (0.0, f32::MAX));
         }
+        // sets won / games
+        if let Some(v) = small {
+            for (n, val) in v.iter().enumerate() {
+                let bx = if n == 0 { x0 + name_w } else { x0 + total - name_w - small_w };
+                Self::rect(pm, bx + 4.0 * s, y + 9.0 * s, small_w - 8.0 * s, h - 18.0 * s, 6.0 * s, rgba(st.text, 0.14));
+                let t = val.to_string();
+                let tw = Self::text_width(&f.bold, small_px, &t);
+                Self::text(pm, &f.bold, small_px, bx + (small_w - tw) / 2.0, y + (h - small_px * 1.2) / 2.0, &t, text, (0.0, f32::MAX));
+            }
+        }
         // scores
-        let sx = x0 + name_w;
+        let sx = x0 + name_w + small_w;
         Self::rect(pm, sx, y, score_w * 2.0 + 6.0 * s, h, 0.0, rgba(st.accent, 1.0));
         Self::rect(pm, sx + score_w, y + 10.0 * s, 6.0 * s, h - 20.0 * s, 0.0, rgba(st.bg, 0.6));
         let score_col = rgba(on(st.accent), 1.0);
-        for (n, v) in [sc.score_a, sc.score_b].iter().enumerate() {
-            let t = v.to_string();
-            let tw = Self::text_width(&f.bold, score_px, &t);
+        for (n, t) in labels.iter().enumerate() {
+            let tw = Self::text_width(&f.bold, score_px, t);
             let cx = sx + n as f32 * (score_w + 6.0 * s) + (score_w - tw) / 2.0;
-            Self::text(pm, &f.bold, score_px, cx, y + (h - score_px * 1.2) / 2.0, &t, score_col, (0.0, f32::MAX));
+            Self::text(pm, &f.bold, score_px, cx, y + (h - score_px * 1.2) / 2.0, t, score_col, (0.0, f32::MAX));
         }
         // period / clock under the middle
         if !sub.is_empty() {
@@ -1314,20 +1510,28 @@ impl Painter {
         let row_h = 50.0 * s;
         let name_px = 27.0 * s;
         let score_px = 33.0 * s;
+        let col_px = 26.0 * s;
         let strip = 8.0 * s;
         let logo_box = row_h * 0.72;
         let has_logo = !sc.logo_a.trim().is_empty() || !sc.logo_b.trim().is_empty();
         let logo_room = if has_logo { logo_box + 10.0 * s } else { 0.0 };
         let names_w = Self::text_width(&f.bold, name_px, &sc.team_a).max(Self::text_width(&f.bold, name_px, &sc.team_b));
-        let score_w = (Self::text_width(&f.bold, score_px, &sc.score_a.to_string()).max(Self::text_width(&f.bold, score_px, &sc.score_b.to_string())) + 30.0 * s).max(56.0 * s);
+        let marks = Self::marks_w(&sc, 0, s).max(Self::marks_w(&sc, 1, s));
+        let labels = [sc.point_label(0), sc.point_label(1)];
+        let score_w = (Self::text_width(&f.bold, score_px, &labels[0]).max(Self::text_width(&f.bold, score_px, &labels[1])).max(Self::text_width(&f.bold, score_px, "00")) + 30.0 * s).max(56.0 * s);
+        let cols = sc.columns();
+        let col_w = 40.0 * s;
+        let cols_w = cols.len() as f32 * col_w + if cols.is_empty() { 0.0 } else { 8.0 * s };
+        let fouls = sc.sport == Sport::Basketball;
+        let foul_w = if fouls { 58.0 * s } else { 0.0 };
         let league_px = 19.0 * s;
         let has_league = !sc.league.trim().is_empty() || !sc.league_logo.trim().is_empty();
         let head_h = if has_league { 34.0 * s } else { 0.0 };
-        let sub = Self::score_sub(scene, now);
+        let sub = Self::score_sub(scene, now, false);
         let sub_px = 20.0 * s;
         let sub_h = if sub.is_empty() { 0.0 } else { sub_px * 1.6 };
         let league_logo_w = if has_league { self.image_size(&sc.league_logo, head_h * 1.6, head_h * 0.78).map(|(w, _)| w + 8.0 * s).unwrap_or(0.0) } else { 0.0 };
-        let w = (strip + 14.0 * s + logo_room + names_w + 24.0 * s + score_w).max(Self::text_width(&f.bold, league_px, sc.league.trim()) + league_logo_w + 30.0 * s).max(Self::text_width(&f.bold, sub_px, &sub) + 30.0 * s).max(220.0 * s);
+        let w = (strip + 14.0 * s + logo_room + names_w + 10.0 * s + marks + 14.0 * s + foul_w + cols_w + score_w).max(Self::text_width(&f.bold, league_px, sc.league.trim()) + league_logo_w + 30.0 * s).max(Self::text_width(&f.bold, sub_px, &sub) + 30.0 * s).max(220.0 * s);
         let total_h = head_h + row_h * 2.0 + 2.0 * s + sub_h;
         let k = self.enter("score", now);
         let (x0, y0) = self.place(st, w, total_h, margin * 0.6, res);
@@ -1347,7 +1551,8 @@ impl Painter {
             Self::text(pm, &f.bold, league_px, tx, y + (head_h - league_px * 1.2) / 2.0, sc.league.trim(), rgba(on(st.accent), 1.0), (0.0, f32::MAX));
         }
         let text = rgba(st.text, 1.0);
-        for (n, (name, score, color, logo)) in [(&sc.team_a, sc.score_a, sc.color_a, &sc.logo_a), (&sc.team_b, sc.score_b, sc.color_b, &sc.logo_b)].into_iter().enumerate() {
+        let finished = sc.sets.len();
+        for (n, (name, color, logo)) in [(&sc.team_a, sc.color_a, &sc.logo_a), (&sc.team_b, sc.color_b, &sc.logo_b)].into_iter().enumerate() {
             let ry = y + head_h + n as f32 * (row_h + 2.0 * s);
             Self::rect(pm, x, ry, strip, row_h, 0.0, rgba(color, 1.0));
             let mut tx = x + strip + 14.0 * s;
@@ -1358,12 +1563,33 @@ impl Painter {
                 tx += logo_room;
             }
             Self::label(pm, st, &f.bold, name_px, tx, ry + (row_h - name_px * 1.2) / 2.0, name, text, (0.0, f32::MAX));
-            // score box on the right
+            if marks > 0.0 {
+                Self::draw_marks(pm, &sc, n, tx + names_w + 10.0 * s, ry + row_h / 2.0, s);
+            }
+            // score box on the right, set columns before it
             let bx = x + w - score_w;
+            let mut cx = bx - cols_w;
+            if fouls {
+                let t = format!("F {}", sc.fouls[n]);
+                let tw = Self::text_width(&f.regular, 20.0 * s, &t);
+                Self::text(pm, &f.regular, 20.0 * s, cx - foul_w + (foul_w - tw) / 2.0, ry + (row_h - 24.0 * s) / 2.0, &t, rgba(st.text, if sc.fouls[n] >= 5 { 1.0 } else { 0.7 }), (0.0, f32::MAX));
+            }
+            for (i, c) in cols.iter().enumerate() {
+                let t = c[n].to_string();
+                let won = i < finished && c[n] > c[1 - n];
+                let alpha = if i >= finished || won { 1.0 } else { 0.55 };
+                if i >= finished {
+                    Self::rect(pm, cx + 3.0 * s, ry + 6.0 * s, col_w - 6.0 * s, row_h - 12.0 * s, 5.0 * s, rgba(st.text, 0.14));
+                }
+                let font = if won || i >= finished { &f.bold } else { &f.regular };
+                let tw = Self::text_width(font, col_px, &t);
+                Self::text(pm, font, col_px, cx + (col_w - tw) / 2.0, ry + (row_h - col_px * 1.2) / 2.0, &t, rgba(st.text, alpha), (0.0, f32::MAX));
+                cx += col_w;
+            }
             Self::rect(pm, bx, ry, score_w, row_h, 0.0, rgba(st.accent, 1.0));
-            let t = score.to_string();
-            let tw = Self::text_width(&f.bold, score_px, &t);
-            Self::text(pm, &f.bold, score_px, bx + (score_w - tw) / 2.0, ry + (row_h - score_px * 1.2) / 2.0, &t, rgba(on(st.accent), 1.0), (0.0, f32::MAX));
+            let t = &labels[n];
+            let tw = Self::text_width(&f.bold, score_px, t);
+            Self::text(pm, &f.bold, score_px, bx + (score_w - tw) / 2.0, ry + (row_h - score_px * 1.2) / 2.0, t, rgba(on(st.accent), 1.0), (0.0, f32::MAX));
         }
         if !sub.is_empty() {
             let sy = y + head_h + row_h * 2.0 + 2.0 * s;
@@ -1825,6 +2051,48 @@ mod tests {
         assert!((x - (270.0 + 64.0)).abs() < 0.5 && (y - (155.0 - 36.0)).abs() < 0.5, "{x} {y}");
         assert!(p.image("/nope.png", 10.0, 10.0).is_none());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn every_sport_renders() {
+        let mut s = sample();
+        s.ink = Ink::default();
+        for sport in Sport::ALL {
+            for layout in [ScoreLayout::Bar, ScoreLayout::Stacked] {
+                let sc = &mut s.overlays.score;
+                sc.apply_sport(sport);
+                sc.enabled = true;
+                sc.layout = layout;
+                sc.team_a = "Nguyễn A".into();
+                sc.team_b = "Trần B".into();
+                for c in "aababbbaabaaabbaabaaababbbabaaabbbaababa".chars() {
+                    sc.rally(if c == 'a' { 0 } else { 1 });
+                }
+                if sport == Sport::Football {
+                    sc.red = [1, 0];
+                }
+                if sport == Sport::Basketball {
+                    sc.add(0, 12);
+                    sc.fouls = [3, 5];
+                }
+                let mut p = Painter::new(1280, 720);
+                let a = p.render(&s, 10.0, local_now());
+                assert!(a.chunks(4).any(|px| px[3] > 0), "{sport:?} draws something");
+                if let Ok(dir) = std::env::var("OVERLAY_DIR") {
+                    let mut img = image::RgbaImage::from_raw(1280, 720, a).unwrap();
+                    for (x, y, px) in img.enumerate_pixels_mut() {
+                        let bg = if (x / 40 + y / 40) % 2 == 0 { 90u16 } else { 140 };
+                        let al = px[3] as u16;
+                        for c in 0..3 {
+                            px[c] = (px[c] as u16 + bg * (255 - al) / 255).min(255) as u8;
+                        }
+                        px[3] = 255;
+                    }
+                    let img = image::imageops::crop_imm(&img, 0, 0, 1280, 260).to_image();
+                    img.save(format!("{dir}/sport-{sport:?}-{layout:?}.png")).unwrap();
+                }
+            }
+        }
     }
 
     #[test]

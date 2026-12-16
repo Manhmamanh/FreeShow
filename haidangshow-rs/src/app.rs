@@ -17,6 +17,7 @@ use crate::window::{self, WindowCapture};
 use crate::state::{input_gain, InputKind, MixerState, TransitionKind, TransitionState, PIP_SLOTS};
 use eframe::egui::{self, Color32, CornerRadius, RichText, Sense, Stroke, StrokeKind};
 
+mod golive;
 mod live;
 mod mixer;
 mod tiles;
@@ -80,6 +81,7 @@ enum Dock {
     Fx,
     Settings,
     Overlay,
+    Live,
 }
 
 /// a running input: its processes/captures
@@ -155,6 +157,7 @@ pub struct App {
     tbar: f32,
     ftb_return: Option<u32>,
     recording: Option<(Recorder, FrameSlot)>,
+    golive: golive::GoLive,
     iso: HashMap<u32, Iso>,
     devices: Devices,
     mics: Vec<String>,
@@ -225,6 +228,7 @@ impl App {
             tbar: 0.0,
             ftb_return: None,
             recording: None,
+            golive: Default::default(),
             iso: HashMap::new(),
             devices: Devices::default(),
             mics: vec![],
@@ -731,8 +735,9 @@ impl App {
         let mut plan = self.shared.plan.lock().unwrap();
         let record = plan.record.take();
         let ndi = self.ndi_out.as_ref().map(|o| o.slot.clone());
+        let stream = self.golive.slot();
         let (overlays, zoom) = self.live_plan();
-        *plan = Plan { program: self.state.program, transition: self.transition, pips, fx, width: self.state.settings.width, height: self.state.settings.height, fps: self.state.settings.fps, record, ndi, overlays, zoom };
+        *plan = Plan { program: self.state.program, transition: self.transition, pips, fx, width: self.state.settings.width, height: self.state.settings.height, fps: self.state.settings.fps, record, ndi, stream, overlays, zoom };
     }
 
     fn update_audio(&mut self) {
@@ -903,6 +908,7 @@ impl App {
                         self.start_iso()
                     }
                 }
+                self.live_button(ui);
                 // REC + level
                 let rec_on = self.recording.is_some();
                 let rec_text = match &self.recording {
@@ -1516,6 +1522,7 @@ impl App {
     fn dock_panel(&mut self, ui: &mut egui::Ui) {
         match self.dock {
             Dock::None => {}
+            Dock::Live => self.live_dock(ui),
             Dock::Record => {
                 ui.horizontal(|ui| {
                     let folder = self.state.settings.record_folder.clone().map(PathBuf::from).unwrap_or_else(recorder::default_folder);
@@ -1849,6 +1856,7 @@ impl App {
         ui.horizontal(|ui| {
             for (dock, label, tip) in [
                 (Dock::Overlay, "✨ Lớp phủ", "Logo, giờ, lịch âm, thời tiết, tỷ số, tên khách, chữ chạy, đồng hồ, điều khiển từ xa"),
+                (Dock::Live, "📡 Livestream", "Phát lên YouTube, Facebook, TikTok, RTMP và gửi vào OBS"),
                 (Dock::Record, "⏺ Ghi hình", "Thư mục lưu, bitrate"),
                 (Dock::Pip, "🔲 PiP / Layout", "Hình trong hình: vị trí, cỡ, viền"),
                 (Dock::Fx, "🎨 FX / Key", "Tách nền xanh, chỉnh màu, LUT"),
@@ -1975,6 +1983,7 @@ impl eframe::App for App {
         self.push_plan();
         self.sync_textures(frame);
 
+        self.watch_live();
         // recorder died (disk full, FFmpeg error)
         if let Some((rec, _)) = self.recording.as_mut() {
             if !rec.is_alive() {

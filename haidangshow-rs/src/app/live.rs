@@ -4,12 +4,16 @@
 
 use super::{App, Dock, ACCENT, BG, BORDER, MUTED, PANEL, PANEL2, PGM, PVW, TEXT, WARN};
 use crate::gpu::now_secs;
-use crate::overlay::{self, Board, Corner, Ink, InkStroke, OverlayRenderer, Scene, ScoreLayout, Style, Theme, TimerMode, TimerRun, Tool, Weather, OVERLAY_ID};
+use crate::overlay::{self, Board, Corner, Ink, InkStroke, OverlayRenderer, OverlayTap, Scene, ScoreLayout, Score, Sport, Style, Theme, TimerMode, TimerRun, Tool, Weather, OVERLAY_ID};
+use crate::sport::ScoreSnap;
 use crate::remote::{self, Command, Remote};
 use crate::state::{InputKind, TransitionKind};
 use eframe::egui::{self, Color32, RichText, Sense, Stroke, StrokeKind};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+/// a scoreboard change made from the card (applied with undo after the card is drawn)
+type ScoreOp = Box<dyn FnOnce(&mut Score)>;
 
 const INK_COLORS: [([u8; 3], &str); 8] = [
     ([0xe5, 0x29, 0x3f], "Đỏ"),
@@ -32,6 +36,8 @@ pub(super) struct WeatherSlot {
 
 pub(super) struct Live {
     overlay: Option<OverlayRenderer>,
+    /// overlay picture for OBS Browser Source (shared with the remote server)
+    tap: Arc<OverlayTap>,
     pub(super) timer: TimerRun,
     /// match clock of the scoreboard
     pub(super) match_clock: TimerRun,
@@ -54,12 +60,17 @@ pub(super) struct Live {
     /// source groups folded away / shown alone
     pub(super) collapsed: std::collections::HashSet<usize>,
     pub(super) group_filter: Option<usize>,
+    /// scoreboard undo (newest last)
+    pub(super) score_undo: Vec<ScoreSnap>,
+    /// page shown by the remote QR: 0 remote, 1 scorekeeper, 2 OBS overlay
+    qr_page: u8,
 }
 
 impl Default for Live {
     fn default() -> Self {
         Self {
             overlay: None,
+            tap: Arc::default(),
             timer: TimerRun::default(),
             match_clock: TimerRun::default(),
             weather: Arc::default(),
@@ -78,6 +89,8 @@ impl Default for Live {
             holds: Default::default(),
             collapsed: Default::default(),
             group_filter: None,
+            score_undo: Vec::new(),
+            qr_page: 0,
         }
     }
 }
@@ -139,7 +152,7 @@ fn tool_from(name: &str) -> Option<Tool> {
 }
 
 /// small round toggle switch; true when flipped
-fn switch(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
+pub(super) fn switch(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(34.0, 18.0), Sense::click());
     if resp.clicked() {
         *on = !*on;
@@ -294,7 +307,7 @@ impl App {
     pub(super) fn sync_live(&mut self) {
         let (w, h, fps) = (self.state.settings.width.min(1920), self.state.settings.height.min(1080), self.state.settings.fps);
         if self.live.overlay.as_ref().is_none_or(|o| (o.width, o.height, o.fps) != (w, h, fps)) {
-            let r = OverlayRenderer::start(w, h, fps);
+            let r = OverlayRenderer::start(w, h, fps, self.live.tap.clone());
             self.shared.sources.lock().unwrap().insert(OVERLAY_ID, r.source.clone());
             self.live.overlay = Some(r);
         }
@@ -342,7 +355,7 @@ impl App {
             (_, Some((port, key))) => {
                 self.live.remote = None;
                 if self.live.remote_error.as_ref().is_none_or(|(_, at)| at.elapsed() > Duration::from_secs(5)) {
-                    match Remote::start(port, &key) {
+                    match Remote::start(port, &key, self.live.tap.clone()) {
                         Ok(r) => {
                             self.live.remote = Some(r);
                             self.live.remote_error = None;
@@ -373,6 +386,11 @@ impl App {
         }
     }
 
+    /// link to a page of the remote server ("/score", "/overlay"), when it runs
+    pub(super) fn remote_page(&self, path: &str) -> Option<String> {
+        self.live.remote.as_ref().map(|r| format!("http://{}:{}{path}?k={}", remote::local_ip(), r.port, r.key))
+    }
+
     /// layers laid over the program, presenter zoom
     pub(super) fn live_plan(&self) -> (Vec<u32>, Option<[f32; 4]>) {
         let overlays = if self.live.overlay.as_ref().is_some_and(|o| o.visible()) { vec![OVERLAY_ID] } else { vec![] };
@@ -383,6 +401,22 @@ impl App {
     fn state_json(&self) -> String {
         let (timer, _, _) = self.live.timer.display(&self.state.overlays.timer, now_secs());
         let inputs: Vec<serde_json::Value> = self.state.inputs.iter().enumerate().filter(|(_, i)| i.kind.has_picture()).map(|(n, i)| serde_json::json!({"n": n + 1, "id": i.id, "name": i.name, "kind": i.kind.label()})).collect();
+        let sc = &self.state.overlays.score;
+        let board = serde_json::json!({
+            "sport": sc.sport.id(),
+            "sport_label": sc.sport.label(),
+            "has_sets": sc.sport.has_sets(),
+            "set_name": sc.sport.set_name(),
+            "points": [sc.point_label(0), sc.point_label(1)],
+            "period": sc.period_label(),
+            "sets": sc.sets,
+            "sets_won": sc.sets_won(),
+            "games": sc.games,
+            "serve": sc.serve,
+            "call": sc.call(),
+            "winner": sc.winner(),
+            "undo": self.live.score_undo.len(),
+        });
         serde_json::json!({
             "overlays": self.state.overlays,
             "inputs": inputs,
@@ -393,27 +427,80 @@ impl App {
             "match_clock": self.live.match_clock.match_display(&self.state.overlays.score, now_secs()),
             "match_running": self.live.match_clock.running(),
             "locked": self.live.locked,
+            "board": board,
         })
         .to_string()
     }
 
     fn apply_remote(&mut self, c: Command) {
-        let o = &mut self.state.overlays;
         match c.action.as_str() {
             "score" => {
-                let team = c.get("team").unwrap_or("a");
-                let v = if team == "b" { &mut o.score.score_b } else { &mut o.score.score_a };
-                if let Some(set) = c.get("set").and_then(|s| s.parse().ok()) {
-                    *v = set;
-                } else {
-                    *v = (*v + c.get("delta").and_then(|d| d.parse().ok()).unwrap_or(1)).max(0);
+                let team = if c.get("team") == Some("b") { 1 } else { 0 };
+                let set = c.get("set").and_then(|s| s.parse::<i32>().ok());
+                let delta = c.get("delta").and_then(|d| d.parse().ok()).unwrap_or(1);
+                self.score_do(|s| match set {
+                    Some(v) => s.add(team, v - s.points()[team]),
+                    None => s.add(team, delta),
+                });
+            }
+            // team won the rally: sets, games and serve follow the sport's rules
+            "point" => {
+                let team = if c.get("team") == Some("b") { 1 } else { 0 };
+                self.score_do(|s| s.rally(team));
+            }
+            "undo" => self.score_undo(),
+            "next_set" => self.score_do(|s| s.next_set()),
+            "serve" => {
+                let t = match c.get("team") {
+                    Some("a") => Some(0),
+                    Some("b") => Some(1),
+                    _ => None,
+                };
+                self.score_do(|s| s.set_serve(t));
+            }
+            "swap" => self.score_do(|s| s.swap_sides()),
+            "foul" | "red" => {
+                let team = if c.get("team") == Some("b") { 1 } else { 0 };
+                let d: i32 = c.get("delta").and_then(|d| d.parse().ok()).unwrap_or(1);
+                let red = c.action == "red";
+                self.score_do(|s| {
+                    let v = if red { &mut s.red[team] } else { &mut s.fouls[team] };
+                    *v = (*v + d).clamp(0, if red { 4 } else { 99 });
+                });
+            }
+            "sport" => match c.get("name").and_then(Sport::from_id) {
+                Some(sp) => self.score_do(|s| s.apply_sport(sp)),
+                None => self.toast("Điều khiển từ xa: không rõ môn thể thao"),
+            },
+            "rules" => {
+                let r = &mut self.state.overlays.score.rules;
+                let num = |k: &str| c.get(k).and_then(|v| v.parse::<i32>().ok());
+                if let Some(v) = num("points") {
+                    r.points = v.clamp(1, 99);
+                }
+                if let Some(v) = num("last") {
+                    r.last_points = v.clamp(0, 99);
+                }
+                if let Some(v) = num("best_of") {
+                    r.best_of = v.clamp(1, 9);
+                }
+                if let Some(v) = num("cap") {
+                    r.cap = v.clamp(0, 99);
+                }
+                let flag = |k: &str| c.get(k).map(|v| v == "1" || v == "true");
+                if let Some(v) = flag("side_out") {
+                    r.side_out = v;
+                }
+                if let Some(v) = flag("doubles") {
+                    r.doubles = v;
+                }
+                if let Some(v) = flag("golden") {
+                    r.golden_point = v;
                 }
             }
-            "score_reset" => {
-                o.score.score_a = 0;
-                o.score.score_b = 0;
-            }
+            "score_reset" => self.score_do(|s| s.reset_match()),
             "show" => {
+                let o = &mut self.state.overlays;
                 let item = c.get("item").unwrap_or("");
                 let on = c.get("on").unwrap_or("toggle");
                 if item == "all" {
@@ -432,9 +519,10 @@ impl App {
             }
             "set" => {
                 let (k, v) = (c.get("key").unwrap_or(""), c.get("value").unwrap_or(""));
-                set_key(o, &mut self.live.timer, k, v);
+                set_key(&mut self.state.overlays, &mut self.live.timer, k, v);
             }
             "lower" => {
+                let o = &mut self.state.overlays;
                 if let Some(n) = c.get("name") {
                     o.lower.name = n.to_string();
                 }
@@ -822,7 +910,7 @@ impl App {
                         }
                     }
                 }
-                ui.menu_button("🎨 Mẫu nhanh ▾", |ui| {
+                ui.menu_button("🎨 Mẫu nhanh ⏷", |ui| {
                     ui.label(RichText::new("Áp màu + font cho tất cả lớp phủ").small().color(MUTED));
                     for t in Theme::ALL {
                         if ui.button(t.label()).clicked() {
@@ -886,71 +974,212 @@ impl App {
         i.enabled = on;
     }
 
+    /// change the score with undo
+    pub(super) fn score_do(&mut self, f: impl FnOnce(&mut Score)) {
+        let s = &mut self.state.overlays.score;
+        let before = s.snapshot();
+        f(s);
+        if s.snapshot() != before {
+            self.live.score_undo.push(before);
+            if self.live.score_undo.len() > 200 {
+                self.live.score_undo.remove(0);
+            }
+        }
+    }
+
+    pub(super) fn score_undo(&mut self) {
+        if let Some(snap) = self.live.score_undo.pop() {
+            self.state.overlays.score.restore(snap);
+        }
+    }
+
     fn card_score(&mut self, ui: &mut egui::Ui) {
         let now = now_secs();
         let clock_text = self.live.match_clock.match_display(&self.state.overlays.score, now);
         let clock_running = self.live.match_clock.running();
+        let can_undo = !self.live.score_undo.is_empty();
         let mut clock_op = None;
+        // scoring actions run after the card (with undo)
+        let mut ops: Vec<ScoreOp> = vec![];
+        let mut undo = false;
         let s = &mut self.state.overlays.score;
         let mut on = s.enabled;
+        let sport = s.sport;
         card(ui, "🏆 Tỷ số trận đấu", Some(&mut on), |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Môn").small().color(MUTED));
+                egui::ComboBox::from_id_salt("sport").selected_text(sport.label()).width(120.0).show_ui(ui, |ui| {
+                    for sp in Sport::ALL {
+                        if ui.selectable_label(sp == sport, sp.label()).clicked() && sp != sport {
+                            ops.push(Box::new(move |s: &mut Score| s.apply_sport(sp)));
+                        }
+                    }
+                });
+                if ui.add_enabled(can_undo, egui::Button::new("↺ Hoàn tác")).on_hover_text("Bỏ thao tác tính điểm vừa rồi").clicked() {
+                    undo = true;
+                }
+            });
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Giải").small().color(MUTED));
                 ui.add(egui::TextEdit::singleline(&mut s.league).hint_text("vd: V-League 2026 · Vòng 5").desired_width(f32::INFINITY));
             });
-            for (name, score, color) in [(&mut s.team_a, &mut s.score_a, &mut s.color_a), (&mut s.team_b, &mut s.score_b, &mut s.color_b)] {
+            let labels = [s.point_label(0), s.point_label(1)];
+            let serve = s.serve;
+            for (n, label) in labels.iter().enumerate() {
+                let (name, color) = if n == 0 { (&mut s.team_a, &mut s.color_a) } else { (&mut s.team_b, &mut s.color_b) };
                 ui.horizontal(|ui| {
                     color_button(ui, color);
-                    ui.add(egui::TextEdit::singleline(name).desired_width(96.0));
-                    if ui.add(egui::Button::new(RichText::new("−").strong()).min_size(egui::vec2(28.0, 26.0))).clicked() {
-                        *score = (*score - 1).max(0);
+                    if sport.has_sets() {
+                        let serving = serve as usize == n + 1;
+                        if ui.add(egui::Button::new(RichText::new("●").color(if serving { Color32::from_rgb(0xff, 0xd6, 0x00) } else { MUTED })).frame(false)).on_hover_text("Bên giao bóng").clicked() {
+                            ops.push(Box::new(move |s: &mut Score| s.set_serve(Some(n))));
+                        }
                     }
-                    ui.label(RichText::new(score.to_string()).size(22.0).strong().color(Color32::WHITE));
-                    if ui.add(egui::Button::new(RichText::new("+").size(16.0).strong().color(Color32::WHITE)).fill(ACCENT).min_size(egui::vec2(36.0, 26.0))).clicked() {
-                        *score += 1;
+                    ui.add(egui::TextEdit::singleline(name).desired_width(if sport.has_sets() { 82.0 } else { 96.0 }));
+                    if ui.add(egui::Button::new(RichText::new("−").strong()).min_size(egui::vec2(26.0, 26.0))).on_hover_text("Trừ 1 (sửa sai)").clicked() {
+                        ops.push(Box::new(move |s: &mut Score| s.add(n, -1)));
+                    }
+                    ui.label(RichText::new(label).size(22.0).strong().color(Color32::WHITE));
+                    let tip = if sport.has_sets() { "Thắng pha bóng (tự tính set, giao bóng)" } else { "Cộng 1" };
+                    if ui.add(egui::Button::new(RichText::new("+").size(16.0).strong().color(Color32::WHITE)).fill(ACCENT).min_size(egui::vec2(36.0, 26.0))).on_hover_text(tip).clicked() {
+                        ops.push(Box::new(move |s: &mut Score| s.rally(n)));
+                    }
+                });
+            }
+            match sport {
+                Sport::Basketball => {
+                    ui.horizontal_wrapped(|ui| {
+                        for (n, t) in ["A", "B"].iter().enumerate() {
+                            for d in [2, 3] {
+                                if ui.button(format!("{t} +{d}")).clicked() {
+                                    ops.push(Box::new(move |s: &mut Score| s.add(n, d)));
+                                }
+                            }
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(format!("Lỗi đồng đội  {} – {}", s.fouls[0], s.fouls[1])).small().color(MUTED));
+                        for (n, t) in ["A", "B"].iter().enumerate() {
+                            if ui.small_button(format!("+ {t}")).clicked() {
+                                ops.push(Box::new(move |s: &mut Score| s.fouls[n] += 1));
+                            }
+                        }
+                        if ui.small_button("0").on_hover_text("Hết hiệp: lỗi về 0").clicked() {
+                            ops.push(Box::new(|s: &mut Score| s.fouls = [0, 0]));
+                        }
+                    });
+                }
+                Sport::Football => {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(format!("Thẻ đỏ  {} – {}", s.red[0], s.red[1])).small().color(MUTED));
+                        for (n, t) in ["A", "B"].iter().enumerate() {
+                            if ui.small_button(format!("+ {t}")).clicked() {
+                                ops.push(Box::new(move |s: &mut Score| s.red[n] = (s.red[n] + 1).min(4)));
+                            }
+                        }
+                        if ui.small_button("0").clicked() {
+                            ops.push(Box::new(|s: &mut Score| s.red = [0, 0]));
+                        }
+                    });
+                }
+                _ => {}
+            }
+            if sport.has_sets() {
+                let mut info = s.period_label();
+                if sport == Sport::Tennis {
+                    info += &format!("  ·  game {}-{}", s.games[0], s.games[1]);
+                }
+                if let Some(c) = s.call() {
+                    info += &format!("  ·  gọi {c}");
+                }
+                ui.label(RichText::new(info).strong().color(ACCENT));
+                if !s.sets.is_empty() {
+                    let w = s.sets_won();
+                    ui.label(RichText::new(format!("{} set: {}   ({}-{})", sport.set_name(), s.sets.iter().map(|x| format!("{}-{}", x[0], x[1])).collect::<Vec<_>>().join("  "), w[0], w[1])).small().color(MUTED));
+                }
+                ui.horizontal(|ui| {
+                    if ui.button(format!("{} kế ▶", sport.set_name())).on_hover_text("Kết thúc set / ván ngay với tỷ số hiện tại").clicked() {
+                        ops.push(Box::new(|s: &mut Score| s.next_set()));
+                    }
+                    if ui.button("↔ Đổi giao").clicked() {
+                        ops.push(Box::new(|s: &mut Score| s.set_serve(None)));
+                    }
+                });
+                egui::CollapsingHeader::new(RichText::new("⚙ Luật tính điểm").small()).id_salt("score-rules").show(ui, |ui| {
+                    let r = &mut s.rules;
+                    egui::Grid::new("rules").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
+                        ui.label(RichText::new(if sport == Sport::Tennis { "Game / set" } else { "Điểm / set" }).small());
+                        ui.add(egui::DragValue::new(&mut r.points).range(1..=99));
+                        ui.end_row();
+                        ui.label(RichText::new(if sport == Sport::Tennis { "Super tie-break set cuối (0 = không)" } else { "Điểm set quyết định" }).small());
+                        ui.add(egui::DragValue::new(&mut r.last_points).range(0..=99));
+                        ui.end_row();
+                        ui.label(RichText::new("Số set (best of)").small());
+                        ui.horizontal(|ui| {
+                            for b in [1, 3, 5, 7] {
+                                ui.selectable_value(&mut r.best_of, b, b.to_string());
+                            }
+                        });
+                        ui.end_row();
+                        if sport != Sport::Tennis {
+                            ui.label(RichText::new("Cách biệt / điểm trần").small());
+                            ui.horizontal(|ui| {
+                                ui.add(egui::DragValue::new(&mut r.win_by).range(1..=5));
+                                ui.add(egui::DragValue::new(&mut r.cap).range(0..=99)).on_hover_text("0 = không giới hạn (cầu lông: 30)");
+                            });
+                            ui.end_row();
+                        }
+                    });
+                    if sport == Sport::Pickleball {
+                        ui.checkbox(&mut r.side_out, "Chỉ bên giao được điểm (side-out)");
+                        ui.checkbox(&mut r.doubles, "Đánh đôi (người giao 1, 2)");
+                    }
+                    if sport == Sport::Tennis {
+                        ui.checkbox(&mut r.golden_point, "Golden point (không AD)");
                     }
                 });
             }
             ui.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut s.period).hint_text("Hiệp 1 / Set 2").desired_width(80.0));
-                if ui.button("0 : 0").on_hover_text("Về 0 - 0").clicked() {
-                    s.score_a = 0;
-                    s.score_b = 0;
+                if !sport.has_sets() || !s.period.is_empty() {
+                    ui.add(egui::TextEdit::singleline(&mut s.period).hint_text(if sport.has_sets() { "Tự động" } else { "Hiệp 1" }).desired_width(70.0));
                 }
-                if ui.button("⇆ Đổi bên").clicked() {
-                    std::mem::swap(&mut s.team_a, &mut s.team_b);
-                    std::mem::swap(&mut s.score_a, &mut s.score_b);
-                    std::mem::swap(&mut s.color_a, &mut s.color_b);
-                    std::mem::swap(&mut s.logo_a, &mut s.logo_b);
+                if ui.button("Trận mới").on_hover_text("Về 0, xoá các set").clicked() {
+                    ops.push(Box::new(|s: &mut Score| s.reset_match()));
+                }
+                if ui.button("↔ Đổi bên").clicked() {
+                    ops.push(Box::new(|s: &mut Score| s.swap_sides()));
                 }
             });
-            ui.separator();
-            // match clock
-            ui.horizontal(|ui| {
-                ui.checkbox(&mut s.clock, "Đồng hồ trận");
-                ui.label(RichText::new(&clock_text).size(18.0).strong().color(if clock_running { PVW } else { Color32::WHITE }));
-            });
-            ui.horizontal(|ui| {
-                if ui.add(egui::Button::new(RichText::new(if clock_running { "⏸ Dừng" } else { "▶ Chạy" }).color(Color32::WHITE)).fill(if clock_running { PGM } else { ACCENT })).clicked() {
-                    clock_op = Some("toggle");
-                    s.clock = true;
-                }
-                if ui.button("⟲ Về 0").clicked() {
-                    clock_op = Some("reset");
-                }
-                ui.selectable_value(&mut s.clock_mode, TimerMode::Up, "Đếm lên");
-                ui.selectable_value(&mut s.clock_mode, TimerMode::Down, "Đếm ngược");
-            });
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("Hiệp").small().color(MUTED));
-                for m in [45u32, 20, 12, 10] {
-                    if ui.selectable_label(s.half_s == m * 60, format!("{m}p")).on_hover_text("Độ dài 1 hiệp (dùng khi đếm ngược)").clicked() {
-                        s.half_s = m * 60;
+            if !sport.has_sets() {
+                ui.separator();
+                // match clock
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut s.clock, "Đồng hồ trận");
+                    ui.label(RichText::new(&clock_text).size(18.0).strong().color(if clock_running { PVW } else { Color32::WHITE }));
+                });
+                ui.horizontal(|ui| {
+                    if ui.add(egui::Button::new(RichText::new(if clock_running { "⏸ Dừng" } else { "▶ Chạy" }).color(Color32::WHITE)).fill(if clock_running { PGM } else { ACCENT })).clicked() {
+                        clock_op = Some("toggle");
+                        s.clock = true;
                     }
-                }
-                ui.label(RichText::new("Bù giờ").small().color(MUTED));
-                ui.add(egui::TextEdit::singleline(&mut s.added).hint_text("+3").desired_width(34.0));
-            });
+                    if ui.button("⟲ Về 0").clicked() {
+                        clock_op = Some("reset");
+                    }
+                    ui.selectable_value(&mut s.clock_mode, TimerMode::Up, "Đếm lên");
+                    ui.selectable_value(&mut s.clock_mode, TimerMode::Down, "Đếm ngược");
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Hiệp").small().color(MUTED));
+                    let presets: &[u32] = if sport == Sport::Basketball { &[10, 12, 8] } else { &[45, 20, 12, 10] };
+                    for &m in presets {
+                        if ui.selectable_label(s.half_s == m * 60, format!("{m}p")).on_hover_text("Độ dài 1 hiệp (dùng khi đếm ngược)").clicked() {
+                            s.half_s = m * 60;
+                        }
+                    }
+                    ui.label(RichText::new("Bù giờ").small().color(MUTED));
+                    ui.add(egui::TextEdit::singleline(&mut s.added).hint_text("+3").desired_width(34.0));
+                });
+            }
             egui::CollapsingHeader::new(RichText::new("🖼 Logo đội & giải").small()).id_salt("score-logos").show(ui, |ui| {
                 file_row(ui, "Logo đội A", &mut s.logo_a);
                 file_row(ui, "Logo đội B", &mut s.logo_b);
@@ -958,13 +1187,13 @@ impl App {
             });
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Kiểu bảng").small().color(MUTED));
-                if ui.selectable_label(s.layout == ScoreLayout::Bar, "▬ 1 thanh").clicked() {
+                if ui.selectable_label(s.layout == ScoreLayout::Bar, "➖ 1 thanh").clicked() {
                     s.layout = ScoreLayout::Bar;
                     if s.style.corner != Corner::TopCenter && s.style.corner.v() == 0.0 {
                         s.style.corner = Corner::TopCenter;
                     }
                 }
-                if ui.selectable_label(s.layout == ScoreLayout::Stacked, "☰ 2 dòng").clicked() {
+                if ui.selectable_label(s.layout == ScoreLayout::Stacked, "☰ 2 dòng").on_hover_text("Hợp với môn tính set: hiện cột từng set").clicked() {
                     s.layout = ScoreLayout::Stacked;
                     if s.style.corner == Corner::TopCenter {
                         s.style.corner = Corner::TopLeft;
@@ -974,6 +1203,12 @@ impl App {
             style_editor(ui, "score", &mut s.style, true);
         });
         s.enabled = on;
+        for op in ops {
+            self.score_do(op);
+        }
+        if undo {
+            self.score_undo();
+        }
         match clock_op {
             Some("toggle") => self.live.match_clock.toggle(),
             Some("reset") => self.live.match_clock.reset(),
@@ -1091,26 +1326,40 @@ impl App {
     }
 
     fn card_remote(&mut self, ui: &mut egui::Ui) {
-        let url = self.live.remote.as_ref().map(|r| r.url());
+        let page = ["/", "/score", "/overlay"][self.live.qr_page.min(2) as usize];
+        let url = self.remote_page(page);
         let error = self.live.remote_error.as_ref().map(|(e, _)| e.clone());
         let mut on = self.state.settings.remote_enabled;
         let mut copy = None;
         let mut new_key = false;
         let mut qr_url = None;
+        let mut qr_page = self.live.qr_page;
         card(ui, "📱 Điều khiển từ xa", Some(&mut on), |ui| {
-            ui.label(RichText::new("Điện thoại, Companion / Stream Deck, app tỷ số… cùng mạng Wi-Fi/LAN điều khiển được tỷ số, tên khách, đồng hồ, chữ chạy, CUT/AUTO.").small().color(MUTED));
+            ui.label(RichText::new("Điện thoại, Companion / Stream Deck, OBS… cùng mạng Wi-Fi/LAN.").small().color(MUTED));
+            ui.horizontal(|ui| {
+                for (i, (t, tip)) in [("Bảng điều khiển", "CUT/AUTO, tên khách, chữ chạy, đồng hồ, tỷ số"), ("Chấm điểm", "Trang tỷ số cho trọng tài / người chấm: chạm bên thắng pha bóng"), ("Lớp phủ OBS", "Dán vào OBS → Browser Source (1920 x 1080): lớp phủ trong suốt")].iter().enumerate() {
+                    if ui.selectable_label(qr_page == i as u8, *t).on_hover_text(*tip).clicked() {
+                        qr_page = i as u8;
+                    }
+                }
+            });
             match (&url, &error) {
                 (Some(u), _) => {
-                    qr_url = Some(u.clone());
+                    if qr_page != 2 {
+                        qr_url = Some(u.clone());
+                    }
                     ui.label(RichText::new(u).small().color(PVW));
                     ui.horizontal(|ui| {
                         if ui.button("Copy link").clicked() {
                             copy = Some(u.clone());
                         }
-                        if ui.button("Copy API mẫu").on_hover_text("Lệnh cộng 1 điểm đội A, dán vào Companion (Generic HTTP → GET)").clicked() {
-                            copy = Some(format!("{}/api/cmd?k={}&action=score&team=a&delta=1", u.split("/?").next().unwrap_or(u), self.state.settings.remote_key));
+                        if ui.button("Copy API mẫu").on_hover_text("Lệnh đội A thắng 1 pha bóng, dán vào Companion (Generic HTTP → GET)").clicked() {
+                            copy = Some(format!("{}/api/cmd?k={}&action=point&team=a", u.split('?').next().unwrap_or(u).trim_end_matches("/score").trim_end_matches("/overlay").trim_end_matches('/'), self.state.settings.remote_key));
                         }
                     });
+                    if qr_page == 2 {
+                        ui.label(RichText::new("OBS → Nguồn + → Browser → dán link, Rộng 1920, Cao 1080. Nền trong suốt, chỉ có đồ hoạ (tỷ số, tên, giờ…).").small().color(MUTED));
+                    }
                 }
                 (None, Some(e)) => {
                     ui.label(RichText::new(e).small().color(WARN));
@@ -1125,6 +1374,7 @@ impl App {
                 }
             });
         });
+        self.live.qr_page = qr_page;
         if let Some(u) = qr_url {
             // QR under the card text
             ui.vertical(|ui| {
