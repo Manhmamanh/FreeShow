@@ -34,9 +34,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # macOS arm64 hosted runners are often unavailable: cross-compile arm64 on the Intel runner
+          # arm64 builds natively on the Apple Silicon runner (the Intel pool is often not acquired)
           - arch: arm64
-            runner: macos-15-intel
+            runner: macos-15
             target: aarch64-apple-darwin
             native: false
             publish: true
