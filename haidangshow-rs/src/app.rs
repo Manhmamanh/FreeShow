@@ -23,6 +23,7 @@ mod live;
 mod mixer;
 mod presenter;
 mod scene;
+mod status;
 mod tiles;
 use live::Live;
 use std::collections::{HashMap, HashSet};
@@ -156,11 +157,13 @@ pub struct App {
     playing: HashSet<u32>,
     textures: HashMap<u32, (egui::TextureId, u64)>,
     program_texture: Option<(egui::TextureId, u64)>,
+    logo: Option<egui::TextureHandle>,
     transition: Option<TransitionState>,
     tbar: f32,
     ftb_return: Option<u32>,
     recording: Option<(Recorder, FrameSlot)>,
     golive: golive::GoLive,
+    status: status::ProgramStatus,
     /// boxes of the scene layout, moving between layouts
     scene_anim: crate::layout::BoxAnim,
     iso: HashMap<u32, Iso>,
@@ -239,11 +242,13 @@ impl App {
             playing: HashSet::new(),
             textures: HashMap::new(),
             program_texture: None,
+            logo: None,
             transition: None,
             tbar: 0.0,
             ftb_return: None,
             recording: None,
             golive: Default::default(),
+            status: Default::default(),
             scene_anim: Default::default(),
             iso: HashMap::new(),
             devices: Devices::default(),
@@ -909,8 +914,11 @@ impl App {
         let painter = ui.painter_at(rect);
         let bar = egui::Rect::from_min_size(rect.min, egui::vec2(w, 22.0));
         painter.rect_filled(bar, CornerRadius::same(2), color);
-        painter.text(bar.left_center() + egui::vec2(8.0, 0.0), egui::Align2::LEFT_CENTER, title, egui::FontId::proportional(13.0), Color32::WHITE);
-        painter.text(bar.right_center() - egui::vec2(8.0, 0.0), egui::Align2::RIGHT_CENTER, label, egui::FontId::proportional(12.0), Color32::WHITE);
+        let t = painter.text(bar.left_center() + egui::vec2(8.0, 0.0), egui::Align2::LEFT_CENTER, title, egui::FontId::proportional(13.0), Color32::WHITE);
+        let l = painter.text(bar.right_center() - egui::vec2(8.0, 0.0), egui::Align2::RIGHT_CENTER, label, egui::FontId::proportional(12.0), Color32::WHITE);
+        if color == PGM {
+            self.program_status(ui, bar, t.max.x, l.min.x);
+        }
         let screen = egui::Rect::from_min_size(rect.min + egui::vec2(0.0, 22.0), egui::vec2(w, h));
         painter.rect_filled(screen, 0.0, Color32::BLACK);
         let pic = fit(screen, aspect);
@@ -922,7 +930,15 @@ impl App {
     }
 
     fn header(&mut self, ui: &mut egui::Ui) {
+        let logo = self
+            .logo
+            .get_or_insert_with(|| {
+                let img = image::load_from_memory(include_bytes!("../assets/logo/icon-64.png")).map(|i| i.to_rgba8()).unwrap_or_else(|_| image::RgbaImage::new(1, 1));
+                ui.ctx().load_texture("logo", egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], &img), egui::TextureOptions::LINEAR)
+            })
+            .id();
         ui.horizontal(|ui| {
+            ui.add(egui::Image::new((logo, egui::vec2(28.0, 28.0))));
             ui.label(RichText::new("HAIDANGSHOW").family(egui::FontFamily::Name("bold".into())).size(17.0).color(Color32::WHITE));
             ui.label(RichText::new("MIXER").size(13.0).color(ACCENT).strong());
             ui.separator();
@@ -1647,18 +1663,42 @@ impl App {
                         let mut remove = false;
                         if let Some(p) = self.state.pips[slot].as_mut() {
                             ui.checkbox(&mut p.enabled, "Bật");
-                            ui.add(egui::Slider::new(&mut p.x, 0.0..=100.0).text("X"));
-                            ui.add(egui::Slider::new(&mut p.y, 0.0..=100.0).text("Y"));
-                            ui.add(egui::Slider::new(&mut p.w, 5.0..=100.0).text("Rộng"));
-                            ui.add(egui::Slider::new(&mut p.border, 0.0..=20.0).text("Viền"));
-                            ui.add(egui::Slider::new(&mut p.radius, 0.0..=60.0).text("Bo góc"));
-                            ui.color_edit_button_rgb(&mut p.border_color);
                             remove = ui.add(egui::Button::new("Xoá").fill(PGM)).clicked();
                         }
                         if remove {
                             self.state.pips[slot] = None;
                         }
                     });
+                    let target = (self.state.settings.width, self.state.settings.height);
+                    if let Some(p) = self.state.pips[slot].as_mut() {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.add_space(46.0);
+                            ui.label(RichText::new("Hình:").color(MUTED));
+                            if scene::shape_chips(ui, &mut p.shape, true) {
+                                keep_pip_inside(p, target);
+                            }
+                            ui.separator();
+                            ui.label(RichText::new("Góc:").color(MUTED));
+                            for (label, right, bottom) in [("Trên trái", false, false), ("Trên phải", true, false), ("Dưới trái", false, true), ("Dưới phải", true, true)] {
+                                if ui.button(label).clicked() {
+                                    let (w, h) = crate::layout::pip_size(p, target);
+                                    p.x = if right { 97.0 - w * 100.0 } else { 3.0 };
+                                    p.y = if bottom { 96.0 - h * 100.0 } else { 4.0 };
+                                }
+                            }
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            ui.add_space(46.0);
+                            ui.add(egui::Slider::new(&mut p.x, 0.0..=100.0).text("X"));
+                            ui.add(egui::Slider::new(&mut p.y, 0.0..=100.0).text("Y"));
+                            ui.add(egui::Slider::new(&mut p.w, 5.0..=100.0).text("Cỡ"));
+                            ui.add(egui::Slider::new(&mut p.border, 0.0..=20.0).text("Viền"));
+                            if !matches!(p.shape, crate::state::PipShape::Circle | crate::state::PipShape::Diamond) {
+                                ui.add(egui::Slider::new(&mut p.radius, 0.0..=60.0).text("Bo góc"));
+                            }
+                            ui.color_edit_button_rgb(&mut p.border_color);
+                        });
+                    }
                 }
                 if ui.button("Xoá tất cả PiP").clicked() {
                     self.state.pips = Default::default();
@@ -2136,6 +2176,7 @@ impl eframe::App for App {
         self.projector_window(ctx);
         self.identify_displays(ctx);
         self.dropped_files(ctx);
+        self.update_status();
         self.save_if_changed();
 
         // the interface redraws with every composed frame (see on_frame); this is only a fallback
@@ -2155,4 +2196,11 @@ impl Drop for App {
             let _ = t.join();
         }
     }
+}
+
+/// after a shape change, pull the PiP back inside the picture
+fn keep_pip_inside(p: &mut crate::state::Pip, target: (u32, u32)) {
+    let (w, h) = crate::layout::pip_size(p, target);
+    p.x = p.x.clamp(0.0, (100.0 - w * 100.0).max(0.0));
+    p.y = p.y.clamp(0.0, (100.0 - h * 100.0).max(0.0));
 }

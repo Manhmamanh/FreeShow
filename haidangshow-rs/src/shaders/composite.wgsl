@@ -7,6 +7,7 @@ struct Draw {
     uv: vec4<f32>,
     // opacity, border px, radius px, wipe: only draw where x >= this (0..1 of the target)
     style: vec4<f32>,
+    // border colour; w = outline: 0 rounded rectangle (circle when the radius is big), 1 diamond
     border_color: vec4<f32>,
     // target width, height (px), clip right (0..1, only draw where x <= this)
     out_size: vec4<f32>,
@@ -32,6 +33,18 @@ fn vs_main(@builtin(vertex_index) i: u32) -> VOut {
     return o;
 }
 
+fn ndot(a: vec2<f32>, b: vec2<f32>) -> f32 {
+    return a.x * b.x - a.y * b.y;
+}
+
+// signed distance to a rhombus with half-diagonals b (negative inside)
+fn sd_rhombus(p: vec2<f32>, b: vec2<f32>) -> f32 {
+    let q = abs(p);
+    let h = clamp((-2.0 * ndot(q, b) + ndot(b, b)) / dot(b, b), -1.0, 1.0);
+    let dd = length(q - 0.5 * b * vec2<f32>(1.0 - h, 1.0 + h));
+    return dd * sign(q.x * b.y + q.y * b.x - b.x * b.y);
+}
+
 @fragment
 fn fs_main(in: VOut) -> @location(0) vec4<f32> {
     // sample first: texture sampling must happen in uniform control flow
@@ -46,7 +59,10 @@ fn fs_main(in: VOut) -> @location(0) vec4<f32> {
     // rounded rectangle distance (negative inside)
     let r = min(d.style.z, min(size.x, size.y) * 0.5);
     let q = abs(px - size * 0.5) - (size * 0.5 - vec2<f32>(r));
-    let dist = length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - r;
+    var dist = length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - r;
+    if (d.border_color.w > 0.5) {
+        dist = sd_rhombus(px - size * 0.5, size * 0.5);
+    }
     let edge = clamp(0.5 - dist, 0.0, 1.0);
     if (edge <= 0.0) {
         discard;

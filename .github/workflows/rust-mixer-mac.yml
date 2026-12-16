@@ -108,7 +108,7 @@ jobs:
           rm -rf dist && mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Frameworks"
           cp target/${{ matrix.target }}/release/haidangshow "$APP/Contents/MacOS/haidangshow"
           cp macos/Info.plist "$APP/Contents/Info.plist"
-          cp ../public/icon.icns "$APP/Contents/Resources/icon.icns"
+          cp macos/icon.icns "$APP/Contents/Resources/icon.icns"
           cp "$RUNNER_TEMP/ffmpeg" "$APP/Contents/Resources/ffmpeg"
           cp "$HAIDANGSHOW_PDFIUM" "$APP/Contents/Frameworks/libpdfium.dylib"
           file "$APP/Contents/Resources/ffmpeg" "$APP/Contents/Frameworks/libpdfium.dylib"

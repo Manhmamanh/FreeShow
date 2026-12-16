@@ -608,7 +608,7 @@ impl Compositor {
                 rect: l.rect,
                 uv: l.uv,
                 style: [l.opacity, l.border, l.radius, l.clip_left],
-                border_color: [l.border_color[0], l.border_color[1], l.border_color[2], 1.0],
+                border_color: [l.border_color[0], l.border_color[1], l.border_color[2], l.shape as f32],
                 target: [w as f32, h as f32, l.clip_right, 0.0],
             };
             self.queue.write_buffer(&self.draw_uniforms, i as u64 * DRAW_SLOT, bytemuck::bytes_of(&u));
@@ -930,6 +930,48 @@ mod tests {
         let right = yuv_at(&f, 64, 36, 56, 18);
         assert!(left.2 > 200, "left should be red: {left:?}");
         assert!(right.1 > 200, "right should be blue: {right:?}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// round and diamond PiPs: the box corners show the program, the middle shows the PiP
+    #[test]
+    fn pip_shapes_cut_their_outline() {
+        use crate::state::PipShape;
+        let Some((mut c, shared, dir)) = setup("shapes") else {
+            return;
+        };
+        shared.sources.lock().unwrap().insert(1, still(&dir.join("red.png"), [255, 0, 0], 64, 36));
+        shared.sources.lock().unwrap().insert(2, still(&dir.join("blue.png"), [0, 0, 255], 64, 36));
+        let (w, h) = (128usize, 72usize);
+        for shape in [PipShape::Circle, PipShape::Diamond, PipShape::Square] {
+            {
+                let mut plan = shared.plan.lock().unwrap();
+                plan.width = w as u32;
+                plan.height = h as u32;
+                plan.program = Some(1);
+                let mut pip = Pip::preset(2, 0);
+                (pip.x, pip.y, pip.w, pip.border, pip.radius, pip.shape) = (0.0, 0.0, 56.25, 0.0, 0.0, shape);
+                plan.pips = vec![pip];
+            }
+            // the box is square: 40.5 px on this 128 x 72 output
+            let (bw, bh) = crate::layout::pip_size(&shared.plan.lock().unwrap().pips[0], (w as u32, h as u32));
+            assert!(((bw * w as f32) - (bh * h as f32)).abs() < 1.0, "{shape:?} box {bw} x {bh}");
+            c.tick();
+            let f = c.read_program_i420().unwrap();
+            let blue = |p: (u8, u8, u8)| p.1 > 200;
+            let red = |p: (u8, u8, u8)| p.2 > 200;
+            assert!(blue(yuv_at(&f, w, h, 20, 20)), "{shape:?}: middle is the PiP");
+            let corner = yuv_at(&f, w, h, 3, 3);
+            match shape {
+                PipShape::Square => assert!(blue(corner), "square fills its corner"),
+                _ => assert!(red(corner), "{shape:?}: corner shows the program {corner:?}"),
+            }
+            // diamond: the middle of the top edge is inside, a point near the top-left corner is not
+            if shape == PipShape::Diamond {
+                assert!(blue(yuv_at(&f, w, h, 20, 4)));
+                assert!(red(yuv_at(&f, w, h, 8, 8)));
+            }
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -25,6 +25,35 @@ impl GoLive {
     pub(super) fn slot(&self) -> Option<FrameSlot> {
         self.streamer.as_ref().map(|s| s.frame_slot())
     }
+
+    /// for the program status bar: (0 good / 1 weak / 2 bad, short text, explanation);
+    /// None when not live
+    pub(super) fn health(&self) -> Option<(u8, String, String)> {
+        if !self.want && self.streamer.is_none() {
+            return None;
+        }
+        let Some(st) = &self.streamer else {
+            return Some((2, "LIVE mất kết nối".into(), "Đang thử kết nối lại nơi phát".into()));
+        };
+        let p = st.progress();
+        let level = if p.frames == 0 {
+            1
+        } else if p.speed < 0.9 {
+            2
+        } else if p.speed < 0.97 || !p.failed.is_empty() {
+            1
+        } else {
+            0
+        };
+        let mbps = if p.kbps > 0.0 { format!(" · {:.1} Mb/s", p.kbps / 1000.0) } else { String::new() };
+        let why = match level {
+            0 => format!("Phát ổn định (tốc độ {:.2}×)", p.speed.max(0.0)),
+            1 if !p.failed.is_empty() => format!("Một nơi phát bị lỗi: {}", p.failed.join(", ")),
+            1 => format!("Mạng/máy hơi chậm (tốc độ {:.2}×): giảm chất lượng phát nếu kéo dài", p.speed.max(0.0)),
+            _ => format!("Mạng/máy không theo kịp (tốc độ {:.2}×): giảm chất lượng phát hoặc tắt bớt nơi phát", p.speed.max(0.0)),
+        };
+        Some((level, format!("LIVE {}{mbps}", fmt_time(st.elapsed())), why))
+    }
 }
 
 fn fmt_time(d: Duration) -> String {

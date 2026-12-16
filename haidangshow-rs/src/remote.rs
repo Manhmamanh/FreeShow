@@ -317,13 +317,20 @@ button.big{min-width:64px;font-size:20px}button.pgm{background:#e5293f;color:#ff
 #stage img,#stage canvas{position:absolute;inset:0;width:100%;height:100%}
 #stage img{object-fit:fill;pointer-events:none}
 #hint{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:var(--muted);pointer-events:none;text-align:center;padding:20px}
+/* clean view: toolbars hidden, a small floating pill keeps the essentials */
+body.min #bar,body.min #bar2{display:none}
+#mini{position:fixed;top:max(10px,env(safe-area-inset-top));right:max(10px,env(safe-area-inset-right));z-index:5;display:none;gap:6px;align-items:center;background:#121c30d9;padding:6px;border-radius:14px;box-shadow:0 4px 18px #0008;-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px);transition:opacity .4s}
+body.min #mini{display:flex}#mini.idle{opacity:.35}
+#mini button{height:44px;min-width:48px}#mini .dot{width:12px;height:12px;border-radius:50%;margin:0 4px;flex:none}
+#toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#121c30;border:1px solid var(--line);padding:10px 14px;border-radius:12px;z-index:9;display:none;max-width:90vw;text-align:center}
 </style></head><body>
 <div id="bar">
  <div class="g" id="tools"></div><span class="sep"></span>
  <div class="g" id="colors"></div><span class="sep"></span>
  <div class="g" id="widths"></div><span class="sep"></span>
  <div class="g"><button onclick="cmd('ink',{op:'undo'})">↺ Hoàn tác</button><button onclick="cmd('ink',{op:'clear'})">Xoá hết</button></div><span class="sep"></span>
- <div class="g"><button id="pen" onclick="penOnly=!penOnly;this.classList.toggle('on',penOnly)" title="Chỉ nhận Apple Pencil, bỏ qua tay chạm (chống chạm nhầm bằng lòng bàn tay)">✎ Chỉ bút</button></div>
+ <div class="g"><button id="pen" onclick="penOnly=!penOnly;this.classList.toggle('on',penOnly)" title="Chỉ nhận Apple Pencil, bỏ qua tay chạm (chống chạm nhầm bằng lòng bàn tay)">✎ Chỉ bút</button></div><span class="sep"></span>
+ <div class="g"><button id="fs" onclick="full()" title="Toàn màn hình">⛶ Toàn màn hình</button><button onclick="mini(true)" title="Ẩn các thanh nút, chỉ còn hình để vẽ">▲ Ẩn thanh</button></div>
  <span id="st">đang kết nối…</span>
 </div>
 <div id="bar2">
@@ -331,6 +338,8 @@ button.big{min-width:64px;font-size:20px}button.pgm{background:#e5293f;color:#ff
  <span class="lbl">Lên sóng</span><div class="g" id="srcs"></div><span class="sep"></span>
  <span class="lbl">Bố cục</span><div class="g" id="lays"></div>
 </div>
+<div id="mini"><span class="dot" id="dot"></span><button onclick="cmd('page',{delta:-1})">◀</button><button onclick="cmd('page',{delta:1})">▶</button><button onclick="cmd('ink',{op:'undo'})" title="Hoàn tác">↺</button><button id="mtool" onclick="cycleTool()" title="Đổi công cụ">Bút</button><button onclick="full()" title="Toàn màn hình">⛶</button><button onclick="mini(false)" title="Hiện các thanh nút">☰ Hiện</button></div>
+<div id="toast"></div>
 <div id="wrap"><div id="stage"><img id="pic" alt=""><canvas id="cv"></canvas><div id="hint">Đang chờ hình Program…</div></div></div>
 <script>
 const K=new URLSearchParams(location.search).get('k')||'';
@@ -353,9 +362,23 @@ const key=JSON.stringify([S.inputs,S.program,S.layout]);if(key!==sig){sig=key;
 const box=$('srcs');box.innerHTML='';(S.inputs||[]).slice(0,10).forEach(i=>{const b=document.createElement('button');b.textContent=i.name;if(i.id===S.program)b.className='pgm';b.onclick=()=>{cmd('program',{n:i.n,tr:'auto'});setTimeout(state,300)};box.appendChild(b)});
 const lb=$('lays');lb.innerHTML='';LAYS.forEach(([k,t])=>{const b=document.createElement('button');b.textContent=t;if(S.layout?.kind===k)b.className='on';b.onclick=()=>{cmd('layout',{kind:k});setTimeout(state,300)};lb.appendChild(b)});fit()}
 setTimeout(state,1000)}
-function fit(){const top=$('bar').offsetHeight+$('bar2').offsetHeight;$('wrap').style.top=top+'px';const W=innerWidth-12,H=innerHeight-top-12;let w=W,h=W/aspect;if(h>H){h=H;w=H*aspect}
+function fit(){const min=document.body.classList.contains('min');const top=min?0:$('bar').offsetHeight+$('bar2').offsetHeight;$('wrap').style.top=top+'px';const pad=min?0:12;const W=innerWidth-pad,H=innerHeight-top-pad;let w=W,h=W/aspect;if(h>H){h=H;w=H*aspect}
 stage.style.width=w+'px';stage.style.height=h+'px';const r=devicePixelRatio||1;cv.width=w*r;cv.height=h*r;ctx.setTransform(r,0,0,r,0,0);redraw()}
 addEventListener('resize',fit);
+// clean view + full screen (remembered on this device)
+function toast(t){const e=$('toast');e.textContent=t;e.style.display='block';clearTimeout(toast.t);toast.t=setTimeout(()=>e.style.display='none',4500)}
+function mini(on){document.body.classList.toggle('min',on);try{localStorage.setItem('hds-min',on?'1':'')}catch(e){}$('mtool').textContent=(TOOLS.find(t=>t[0]===tool)||['','Bút'])[1];wake();setTimeout(fit,30)}
+function isFull(){return document.fullscreenElement||document.webkitFullscreenElement}
+function full(){const d=document.documentElement;
+ if(isFull()){(document.exitFullscreen||document.webkitExitFullscreen).call(document);return}
+ const f=d.requestFullscreen||d.webkitRequestFullscreen;
+ if(f){Promise.resolve(f.call(d)).then(()=>setTimeout(fit,200)).catch(()=>toast('Trình duyệt không cho toàn màn hình. Trên iPad: nút Chia sẻ → Thêm vào MH chính, rồi mở từ biểu tượng đó.'))}
+ else{toast('Trên iPhone/iPad: nút Chia sẻ → Thêm vào MH chính, rồi mở từ biểu tượng đó để xem toàn màn hình.')}}
+['fullscreenchange','webkitfullscreenchange'].forEach(n=>document.addEventListener(n,()=>{$('fs').classList.toggle('on',!!isFull());setTimeout(fit,150)}));
+function cycleTool(){const order=['pen','highlighter','circle','underline','arrow','eraser'];tool=order[(order.indexOf(tool)+1)%order.length];ui();$('mtool').textContent=(TOOLS.find(t=>t[0]===tool)||['',''])[1]}
+function wake(){$('mini').classList.remove('idle');clearTimeout(wake.t);wake.t=setTimeout(()=>$('mini').classList.add('idle'),3000)}
+$('mini').addEventListener('pointerdown',wake);
+try{if(localStorage.getItem('hds-min'))document.body.classList.add('min')}catch(e){}
 function q(p){return Math.round(p[0]*10000)+','+Math.round(p[1]*10000)}
 async function cmd(a,p={}){try{await fetch('/api/cmd?'+new URLSearchParams({k:K,action:a,...p}))}catch(e){}}
 // one request at a time; while busy only the newest version of the stroke waits
@@ -398,7 +421,7 @@ async function poll(){try{const r=await fetch('/program.jpg?'+new URLSearchParam
 if(r.status===200){frame=+r.headers.get('X-Frame')||frame+1;const b=await r.blob();const u=URL.createObjectURL(b);const img=$('pic');img.onload=()=>{if(url)URL.revokeObjectURL(url);url=u;const a=img.naturalWidth/img.naturalHeight;if(Math.abs(a-aspect)>.01){aspect=a;fit()}$('hint').style.display='none';
  // a newer picture carries the finished strokes
  const now=performance.now();drafts=drafts.filter(d=>now-d.t<350);redraw()};img.src=u}
-$('st').textContent='● trực tiếp';$('st').style.color='#1fae5c';fails=0}catch(e){if(++fails>2){$('st').textContent='mất kết nối';$('st').style.color='#e5293f'}}
+$('st').textContent='● trực tiếp';$('st').style.color='#1fae5c';$('dot').style.background='#1fae5c';fails=0}catch(e){if(++fails>2){$('st').textContent='mất kết nối';$('st').style.color='#e5293f';$('dot').style.background='#e5293f'}}
 setTimeout(poll,document.hidden?1500:250)}
 fit();poll();state();
 </script></body></html>"##;
@@ -581,6 +604,7 @@ mod tests {
         // nothing drawn yet: no picture
         assert!(get("/overlay.png?k=key123&n=0").starts_with("HTTP/1.1 204"));
         assert!(get("/draw?k=key123").contains("ink_stroke"));
+        assert!(get("/draw?k=key123").contains("Ẩn thanh"));
         // no program picture yet (nothing composed in this test)
         assert!(get("/program.jpg?k=key123&n=0").starts_with("HTTP/1.1 204"));
         assert!(get("/api/cmd?k=key123&action=score&team=a&delta=1").contains("\"ok\":true"));

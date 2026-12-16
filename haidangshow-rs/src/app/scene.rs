@@ -61,7 +61,7 @@ impl App {
             return None;
         }
         let k = s.height.max(16) as f32 / 1080.0;
-        Some(SceneDraw { anim: self.scene_anim.clone(), background: c3(sc.background), border: sc.border * k, radius: sc.radius * k, border_color: c3(sc.border_color) })
+        Some(SceneDraw { anim: self.scene_anim.clone(), background: c3(sc.background), border: sc.border * k, radius: sc.radius * k, border_color: c3(sc.border_color), people_shape: sc.people_shape })
     }
 
     /// name plates once the boxes have settled
@@ -164,6 +164,10 @@ impl App {
             ui.checkbox(&mut sc.names, "Tên dưới mỗi người");
         });
         ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Khung người:").color(MUTED));
+            shape_chips(ui, &mut sc.people_shape, false);
+        });
+        ui.horizontal_wrapped(|ui| {
             ui.add(egui::Slider::new(&mut sc.radius, 0.0..=60.0).text("Bo góc"));
             ui.add(egui::Slider::new(&mut sc.border, 0.0..=16.0).text("Viền"));
             ui.color_edit_button_srgb(&mut sc.border_color);
@@ -171,4 +175,21 @@ impl App {
         });
         ui.label(RichText::new("Slide / tài liệu đang lên Program sẽ nằm trong ô nội dung; CUT/AUTO vẫn chuyển trang bình thường. Phím tắt: L đổi bố cục kế tiếp.").small().color(MUTED));
     }
+}
+
+/// quick outline buttons (PiP and people boxes); `portrait` offers the upright 9:16 box
+pub(super) fn shape_chips(ui: &mut egui::Ui, shape: &mut crate::state::PipShape, portrait: bool) -> bool {
+    let mut changed = false;
+    for k in crate::state::PipShape::ALL {
+        if k == crate::state::PipShape::Portrait && !portrait {
+            continue;
+        }
+        let on = *shape == k;
+        let b = egui::Button::new(RichText::new(format!("{} {}", k.icon(), k.label())).color(if on { Color32::WHITE } else { TEXT })).fill(if on { ACCENT } else { PANEL2 }).corner_radius(6);
+        if ui.add(b).clicked() && !on {
+            *shape = k;
+            changed = true;
+        }
+    }
+    changed
 }

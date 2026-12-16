@@ -207,6 +207,68 @@ pub struct Pip {
     pub border_color: [f32; 3],
     /// corner radius in px
     pub radius: f32,
+    #[serde(default)]
+    pub shape: PipShape,
+}
+
+/// outline of a picture-in-picture box
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum PipShape {
+    /// 16:9 rectangle (corners from `radius`)
+    #[default]
+    Rect,
+    Square,
+    Circle,
+    Diamond,
+    /// 9:16, phone camera held upright
+    Portrait,
+}
+
+impl PipShape {
+    pub const ALL: [PipShape; 5] = [PipShape::Rect, PipShape::Square, PipShape::Circle, PipShape::Diamond, PipShape::Portrait];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            PipShape::Rect => "Chữ nhật",
+            PipShape::Square => "Vuông",
+            PipShape::Circle => "Tròn",
+            PipShape::Diamond => "Thoi",
+            PipShape::Portrait => "Dọc",
+        }
+    }
+
+    pub fn icon(self) -> &'static str {
+        match self {
+            PipShape::Rect => "▭",
+            PipShape::Square => "■",
+            PipShape::Circle => "●",
+            PipShape::Diamond => "◆",
+            PipShape::Portrait => "▯",
+        }
+    }
+
+    /// width / height of the box
+    pub fn aspect(self) -> f32 {
+        match self {
+            PipShape::Rect => 16.0 / 9.0,
+            PipShape::Portrait => 9.0 / 16.0,
+            _ => 1.0,
+        }
+    }
+
+    pub fn id(self) -> &'static str {
+        match self {
+            PipShape::Rect => "rect",
+            PipShape::Square => "square",
+            PipShape::Circle => "circle",
+            PipShape::Diamond => "diamond",
+            PipShape::Portrait => "portrait",
+        }
+    }
+
+    pub fn from_id(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|k| k.id() == s)
+    }
 }
 
 impl Pip {
@@ -218,7 +280,7 @@ impl Pip {
             2 => (69.0, 4.0),
             _ => (3.0, 4.0),
         };
-        Self { input_id, enabled: true, x, y, w: 28.0, h: 28.0, border: 4.0, border_color: [1.0, 1.0, 1.0], radius: 12.0 }
+        Self { input_id, enabled: true, x, y, w: 28.0, h: 28.0, border: 4.0, border_color: [1.0, 1.0, 1.0], radius: 12.0, shape: PipShape::Rect }
     }
 }
 
@@ -318,11 +380,14 @@ pub struct SceneSettings {
     pub names: bool,
     /// length of the move between layouts, seconds
     pub duration: f32,
+    /// outline of each person's picture (rectangle fills the box)
+    #[serde(default)]
+    pub people_shape: PipShape,
 }
 
 impl Default for SceneSettings {
     fn default() -> Self {
-        Self { kind: Default::default(), people: vec![], people_left: false, background: [0x00, 0x3a, 0x70], border: 0.0, radius: 18.0, border_color: [0xff, 0xff, 0xff], names: true, duration: 0.6 }
+        Self { kind: Default::default(), people: vec![], people_left: false, background: [0x00, 0x3a, 0x70], border: 0.0, radius: 18.0, border_color: [0xff, 0xff, 0xff], names: true, duration: 0.6, people_shape: PipShape::Rect }
     }
 }
 

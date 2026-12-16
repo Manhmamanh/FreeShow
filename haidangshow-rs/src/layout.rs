@@ -1,6 +1,6 @@
 //! What to draw on the program output: layers, transition positions and PiP boxes (pure maths, tested).
 
-use crate::state::{ease, Pip, TransitionKind, TransitionState};
+use crate::state::{ease, Pip, PipShape, TransitionKind, TransitionState};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Layer {
@@ -17,6 +17,8 @@ pub struct Layer {
     pub clip_left: f32,
     /// only draw where x <= this (content box of a scene layout)
     pub clip_right: f32,
+    /// outline: 0 rounded rectangle, 1 diamond
+    pub shape: u32,
 }
 
 impl Layer {
@@ -26,7 +28,7 @@ impl Layer {
     }
 
     fn full(input: u32, rect: [f32; 4]) -> Self {
-        Self { input, rect, uv: [0.0, 0.0, 1.0, 1.0], opacity: 1.0, border: 0.0, radius: 0.0, border_color: [1.0; 3], clip_left: 0.0, clip_right: 1.0 }
+        Self { input, rect, uv: [0.0, 0.0, 1.0, 1.0], opacity: 1.0, border: 0.0, radius: 0.0, border_color: [1.0; 3], clip_left: 0.0, clip_right: 1.0, shape: 0 }
     }
 }
 
@@ -161,15 +163,32 @@ pub fn base_layers(program: Option<u32>, transition: Option<&TransitionState>, s
 }
 
 /// picture-in-picture boxes on top
+/// width and height (0..1 of the output) of a PiP box
+pub fn pip_size(pip: &Pip, target: (u32, u32)) -> (f32, f32) {
+    let screen = target.0 as f32 / target.1.max(1) as f32;
+    let aspect = pip.shape.aspect();
+    let w = pip.w / 100.0;
+    // upright and square boxes: `w` sizes the box against a 16:9 one of the same width setting,
+    // so switching shape keeps a similar footprint
+    let h16 = w * screen * 9.0 / 16.0;
+    if aspect >= 16.0 / 9.0 {
+        (w, w * screen / aspect)
+    } else {
+        (h16 * aspect / screen, h16)
+    }
+}
+
 pub fn pip_layers(pips: &[Pip], size_of: &impl Fn(u32) -> Option<(u32, u32)>, target: (u32, u32)) -> Vec<Layer> {
     let mut layers = vec![];
     for pip in pips.iter().filter(|p| p.enabled) {
         let Some(size) = size_of(pip.input_id) else { continue };
-        // a 16:9 box, `w` percent of the output width
-        let (x, y, w) = (pip.x / 100.0, pip.y / 100.0, pip.w / 100.0);
-        let h = w * target.0 as f32 / target.1 as f32 * 9.0 / 16.0;
+        // a box of the shape's aspect, `w` percent of the output width (tall shapes: of the height)
+        let (x, y) = (pip.x / 100.0, pip.y / 100.0);
+        let (w, h) = pip_size(pip, target);
         let rect = [x, y, x + w, y + h];
-        layers.push(Layer { input: pip.input_id, rect, uv: cover_uv(size, rect, target), opacity: 1.0, border: pip.border, radius: pip.radius, border_color: pip.border_color, clip_left: 0.0, clip_right: 1.0 });
+        let radius = if pip.shape == PipShape::Circle { 1.0e6 } else { pip.radius };
+        let shape = u32::from(pip.shape == PipShape::Diamond);
+        layers.push(Layer { input: pip.input_id, rect, uv: cover_uv(size, rect, target), opacity: 1.0, border: pip.border, radius, border_color: pip.border_color, clip_left: 0.0, clip_right: 1.0, shape });
     }
     layers
 }
@@ -404,6 +423,17 @@ pub struct SceneDraw {
     pub border: f32,
     pub radius: f32,
     pub border_color: [f32; 3],
+    /// outline of the people's pictures
+    pub people_shape: PipShape,
+}
+
+/// biggest box of `aspect` (width / height) centred in `r` (0..1 of a `target` sized output)
+pub fn fit_aspect(r: [f32; 4], aspect: f32, target: (u32, u32)) -> [f32; 4] {
+    let (tw, th) = (target.0 as f32, target.1.max(1) as f32);
+    let (w, h) = ((r[2] - r[0]) * tw, (r[3] - r[1]) * th);
+    let (nw, nh) = if w / h.max(1e-6) > aspect { (h * aspect, h) } else { (w, w / aspect) };
+    let (cx, cy) = ((r[0] + r[2]) * 0.5, (r[1] + r[3]) * 0.5);
+    [cx - nw / tw * 0.5, cy - nh / th * 0.5, cx + nw / tw * 0.5, cy + nh / th * 0.5]
 }
 
 /// put the program layers into the content box (transitions stay inside it)
@@ -429,7 +459,10 @@ pub fn scene_layers(program: Vec<Layer>, boxes: &Boxes, sc: &SceneDraw, size_of:
     }
     for (id, r) in &boxes.people {
         let Some(size) = size_of(*id) else { continue };
-        layers.push(Layer { input: *id, rect: *r, uv: cover_uv(size, *r, target), opacity: 1.0, border: sc.border, radius: sc.radius, border_color: sc.border_color, clip_left: 0.0, clip_right: 1.0 });
+        let shape = sc.people_shape;
+        let r = if shape == PipShape::Rect { *r } else { fit_aspect(*r, shape.aspect(), target) };
+        let radius = if shape == PipShape::Circle { 1.0e6 } else { sc.radius };
+        layers.push(Layer { input: *id, rect: r, uv: cover_uv(size, r, target), opacity: 1.0, border: sc.border, radius, border_color: sc.border_color, clip_left: 0.0, clip_right: 1.0, shape: u32::from(shape == PipShape::Diamond) });
     }
     layers
 }
@@ -442,6 +475,31 @@ mod tests {
 
     fn close(a: [f32; 4], b: [f32; 4]) -> bool {
         a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-4)
+    }
+
+    #[test]
+    fn pip_shapes_size_and_people_outlines() {
+        let mut pip = Pip::preset(1, 0);
+        let t = (1920, 1080);
+        // 16:9 box, then square / round / diamond keep the height, upright is 9:16
+        let (w, h) = pip_size(&pip, t);
+        assert!((w * 1920.0 / (h * 1080.0) - 16.0 / 9.0).abs() < 0.01);
+        for (shape, aspect) in [(PipShape::Square, 1.0), (PipShape::Circle, 1.0), (PipShape::Diamond, 1.0), (PipShape::Portrait, 9.0 / 16.0)] {
+            pip.shape = shape;
+            let (w2, h2) = pip_size(&pip, t);
+            assert!((h2 - h).abs() < 1e-4, "{shape:?} keeps the height");
+            assert!((w2 * 1920.0 / (h2 * 1080.0) - aspect).abs() < 0.01, "{shape:?}");
+        }
+        let one = |id| (id == 1).then_some((1280, 720));
+        pip.shape = PipShape::Circle;
+        let l = &pip_layers(&[pip.clone()], &one, t)[0];
+        assert!(l.radius > 1000.0 && l.shape == 0);
+        pip.shape = PipShape::Diamond;
+        assert_eq!(pip_layers(&[pip], &one, t)[0].shape, 1);
+        // a round person in a tall sidebar box: a centred square
+        let r = fit_aspect([0.7, 0.0, 1.0, 1.0], 1.0, t);
+        assert!(((r[2] - r[0]) * 1920.0 - (r[3] - r[1]) * 1080.0).abs() < 0.5);
+        assert!((r[0] + r[2] - 1.7).abs() < 1e-4 && (r[1] + r[3] - 1.0).abs() < 1e-4);
     }
 
     #[test]

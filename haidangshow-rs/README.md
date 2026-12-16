@@ -143,6 +143,20 @@ Nút **+** (hoặc chạm trên điện thoại) = bên đó **thắng pha bóng
 - **🎨 Mẫu nhanh**: F88 (xanh #003A70 · cam #F37021), Thể thao, Bản tin, Tối giản, Sang trọng — áp cho mọi lớp phủ một lần.
 - Lớp phủ chỉ vẽ lại khi có thay đổi (đồng hồ: 1 lần/giây); phần tĩnh được giữ sẵn nên chữ chạy chỉ tốn ~2 ms/khung 1080p.
 
+## Hình dạng PiP & khung người (🔲 PiP / Bố cục)
+- Mỗi PiP chọn nhanh **Chữ nhật · Vuông · Tròn · Thoi · Dọc (9:16, camera điện thoại)**; viền và màu viền giữ nguyên; *Bo góc* chỉ hiện với chữ nhật/vuông/dọc.
+- Nút **Trên trái / Trên phải / Dưới trái / Dưới phải** đặt PiP vào góc, cách mép đều nhau. Đổi hình dạng thì PiP tự nằm gọn trong khung hình.
+- Ở **Bố cục**, mục *Khung người* đổi ô diễn giả / khách sang tròn, vuông hoặc thoi (đặt giữa ô).
+
+## Thanh trạng thái trên khung PROGRAM
+| Mục | Ý nghĩa |
+|---|---|
+| ● Tín hiệu tốt / yếu / kém (xanh · vàng · đỏ) | Gộp cả chuỗi: nguồn đang lên sóng có gửi hình đều không, máy dựng đủ FPS không, livestream theo kịp không. Rê chuột để xem lý do và cách xử lý. |
+| `30 fps` | Số hình/giây máy dựng được thật (xanh ≥ 95% mục tiêu, vàng ≥ 80%, đỏ thấp hơn). |
+| ⏱ 02:15 | Nguồn hiện tại đã lên sóng bao lâu (đếm lại khi đổi nguồn). |
+| 🔊 -18 dB / 🔇 Không tiếng | Có tiếng trên kênh tổng trong 3 giây gần nhất hay không. |
+| LIVE 00:12:03 · 4,5 Mb/s | Chỉ hiện khi đang phát: thời gian phát và tốc độ gửi lên mạng. |
+
 ## Bố cục khung hình (⊞ dưới Program, hoặc 🔲 PiP / Bố cục)
 | Bố cục | Dùng khi |
 |---|---|
@@ -159,6 +173,7 @@ Nút **+** (hoặc chạm trên điện thoại) = bên đó **thắng pha bóng
 ## Chế độ diễn giả tự điều khiển
 - **Trên màn chiếu** (màn cảm ứng, TV tương tác hoặc chuột ở màn thứ 2): đưa chuột/chạm xuống cạnh dưới → hiện **thanh diễn giả**: ◀ ▶ slide, chạm tên nguồn để lên sóng (có hiệu ứng), đổi bố cục, bút / dạ quang / khoanh / mũi tên / laser / tẩy, hoàn tác, xoá. Thanh chỉ là giao diện, **không vào bản ghi, livestream, NDI**. Tắt ở ▼ cạnh ⏏ → *Thanh diễn giả trên màn chiếu*.
 - **Trên iPad / máy tính bảng**: trang **Vẽ iPad** (`/draw`) — xem hình Program trực tiếp (~4 hình/giây, chỉ tạo ảnh khi trang đang mở), vẽ bằng Apple Pencil hoặc ngón tay: bút, dạ quang, khoanh, gạch chân, mũi tên, khung, chữ, tẩy; nét hiện lên màn hình đang phát ngay khi đang vẽ. Hàng dưới: ◀ ▶ slide, **Lên sóng** (chạm nguồn = AUTO sang nguồn đó), **Bố cục**. Nút *Chỉ bút* bỏ qua tay chạm (chống chạm nhầm lòng bàn tay).
+  - **⛶ Toàn màn hình** và **▲ Ẩn thanh**: giấu hết thanh nút, hình Program phủ kín màn hình; còn một thanh nổi nhỏ ở góc (◀ ▶, hoàn tác, đổi bút, ⛶, ☰ Hiện) tự mờ đi sau 3 giây. iPad nhớ chế độ này cho lần sau. Nếu Safari không cho toàn màn hình: Chia sẻ → *Thêm vào MH chính* rồi mở từ biểu tượng đó.
 
 ## Người từ Zoom / Teams / Google Meet
 App không đăng nhập Zoom thay bạn; máy vẫn chạy Zoom bình thường, rồi lấy hình theo 1 trong 2 cách (tab 👤 Khách mời có hướng dẫn):
