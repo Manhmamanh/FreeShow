@@ -82,6 +82,24 @@ impl App {
         }
     }
 
+    /// for the LAN remote / Stream Deck: fps, signal light, time on air, sound
+    pub(super) fn status_json(&self) -> serde_json::Value {
+        let st = &self.status;
+        let (level, why) = self.signal();
+        let sound = st.sound_at.is_some_and(|t| t.elapsed() < Duration::from_millis(1500));
+        let db = if self.master_level > 0.0 { 20.0 * self.master_level.log10() } else { -90.0 };
+        serde_json::json!({
+            "fps": (st.fps as f64 * 10.0).round() / 10.0,
+            "target_fps": self.state.settings.fps,
+            "signal": level,
+            "why": why.join(" "),
+            "on_air": if self.state.program.is_some() { st.on_air.elapsed().as_secs() } else { 0 },
+            "on_air_text": if self.state.program.is_some() { mmss(st.on_air.elapsed()) } else { "--:--".to_string() },
+            "sound": sound,
+            "db": (db.max(-90.0) * 10.0).round() / 10.0,
+        })
+    }
+
     /// overall signal: 0 good, 1 weak, 2 bad, with the reasons
     fn signal(&self) -> (u8, Vec<String>) {
         let st = &self.status;

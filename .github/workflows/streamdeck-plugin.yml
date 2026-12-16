@@ -1,0 +1,42 @@
+name: Haidangshow Stream Deck plugin
+
+# Packs the Stream Deck / Stream Deck Mobile plugin (haidangshow-rs/streamdeck) into a
+# .streamDeckPlugin file (double-click to install), as a workflow artifact.
+on:
+  push:
+    branches:
+      - "feature/rust-mixer"
+      - "build/rust-mixer-*"
+    paths:
+      - "haidangshow-rs/streamdeck/**"
+      - "haidangshow-rs/assets/deck/**"
+      - ".github/workflows/streamdeck-plugin.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: streamdeck-plugin-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: haidangshow-rs/streamdeck
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: haidangshow-rs/streamdeck/package-lock.json
+      - run: npm ci
+      - run: npm run build
+      - run: npx streamdeck validate com.haidangshow.mixer.sdPlugin
+      - run: npx streamdeck pack com.haidangshow.mixer.sdPlugin --output dist --force
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HaidangshowMixer-StreamDeck-plugin
+          path: haidangshow-rs/streamdeck/dist/com.haidangshow.mixer.streamDeckPlugin
+          retention-days: 14

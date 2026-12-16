@@ -1,0 +1,251 @@
+<!doctype html>
+<html lang="vi"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="theme-color" content="#0b0f17">
+<title>Haidangshow Deck</title>
+<style>
+:root{--bg:#0b0f17;--panel:#121a2a;--line:#243149;--text:#e8eef8;--muted:#8a9bb8;--orange:#F37021;--navy:#003A70;--red:#e5293f;--green:#1fae5c;--yellow:#f2b705}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent;-webkit-user-select:none;user-select:none}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font:14px/1.3 -apple-system,system-ui,Segoe UI,Roboto,sans-serif;overflow:hidden}
+#app{display:flex;flex-direction:column;height:100%;padding:max(8px,env(safe-area-inset-top)) max(10px,env(safe-area-inset-right)) max(8px,env(safe-area-inset-bottom)) max(10px,env(safe-area-inset-left))}
+header{display:flex;align-items:center;gap:8px;min-height:36px;flex-wrap:wrap}
+.brand{font-weight:800;letter-spacing:.04em}.brand b{color:var(--orange)}
+.chip{display:inline-flex;align-items:center;gap:5px;padding:4px 9px;border-radius:999px;background:var(--panel);border:1px solid var(--line);font-size:12px;font-weight:600;white-space:nowrap}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--muted)}
+.sp{flex:1}
+.tb{border:1px solid var(--line);background:var(--panel);color:var(--text);border-radius:10px;padding:6px 10px;font-size:13px;font-weight:600}
+.tb.on{background:var(--orange);border-color:var(--orange);color:#fff}
+#grid{flex:1 1 0;display:grid;overflow:hidden;gap:var(--gap,10px);align-content:center;justify-content:center;margin:8px 0;min-height:0}
+.key{position:relative;aspect-ratio:1;border-radius:18%;overflow:hidden;background:#000;box-shadow:0 2px 0 #000,0 0 0 1px #ffffff10 inset;transition:transform .08s}
+.key img{width:100%;height:100%;display:block;pointer-events:none}
+.key.down{transform:scale(.93)}
+.key.empty{background:#141a26;box-shadow:0 0 0 1px #ffffff12 inset}
+body.edit .key{outline:2px dashed #ffffff40;outline-offset:-4px}
+body.edit .key::after{content:"✎";position:absolute;right:8%;top:6%;font-size:14px;color:#fff;opacity:.8}
+nav{display:flex;gap:6px;justify-content:center;flex-wrap:nowrap;overflow-x:auto;min-height:36px;flex:none}
+nav button{border:1px solid var(--line);background:var(--panel);color:var(--muted);border-radius:999px;padding:7px 14px;font-size:13px;font-weight:700}
+nav button.on{color:#fff;background:var(--navy);border-color:#1d5fa8}
+#toast{position:fixed;left:50%;bottom:70px;transform:translateX(-50%);background:#000c;color:#fff;padding:8px 14px;border-radius:10px;font-size:13px;opacity:0;transition:opacity .2s;pointer-events:none;max-width:90%}
+#toast.show{opacity:1}
+/* editor sheet */
+#sheet{position:fixed;inset:0;background:#0009;display:none;align-items:flex-end;justify-content:center;z-index:5}
+#sheet.show{display:flex}
+#sheet .box{width:min(520px,100%);max-height:88%;overflow:auto;background:var(--panel);border:1px solid var(--line);border-radius:16px 16px 0 0;padding:14px 16px 20px;-webkit-user-select:auto;user-select:auto}
+#sheet h3{margin:0 0 10px;font-size:15px;display:flex;align-items:center;gap:8px}
+#sheet label{display:block;font-size:12px;color:var(--muted);margin:10px 0 4px}
+#sheet select,#sheet input{width:100%;min-height:42px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--text);padding:0 10px;font-size:15px}
+#sheet .row{display:flex;gap:8px;margin-top:14px}
+#sheet .row button{flex:1;min-height:44px;border-radius:10px;border:0;font-weight:700;font-size:15px;background:#1e2a40;color:var(--text)}
+#sheet .row .save{background:var(--orange);color:#fff}
+#prev{width:84px;height:84px;border-radius:14px;overflow:hidden;flex:none}
+#prev img{width:100%;height:100%}
+.hint{font-size:12px;color:var(--muted);margin-top:8px}
+</style></head><body>
+<div id="app">
+	<header>
+		<span class="brand"><b>HAIDANGSHOW</b> Deck</span>
+		<span class="chip" id="conn"><span class="dot"></span><span>đang kết nối…</span></span>
+		<span class="chip" id="sig" hidden><span class="dot"></span><span></span></span>
+		<span class="sp"></span>
+		<button class="tb" id="bEdit">✎ Sửa nút</button>
+		<button class="tb" id="bFull">⛶</button>
+	</header>
+	<div id="grid"></div>
+	<nav id="pages"></nav>
+</div>
+<div id="sheet"><div class="box">
+	<h3><span id="prev"></span><span id="sheetTitle">Sửa nút</span></h3>
+	<label>Chức năng</label><select id="fAction"></select>
+	<div id="fFields"></div>
+	<div class="row"><button id="bClear">Để trống</button><button id="bCancel">Huỷ</button><button class="save" id="bSave">Lưu</button></div>
+	<div class="row" id="pageRow"><button id="bRename">Đổi tên trang</button><button id="bAddPage">+ Thêm trang</button><button id="bDelPage">Xoá trang</button></div>
+	<div class="row"><button id="bReset">Về mặc định</button><button id="bSize">Lưới 5×3</button></div>
+	<p class="hint">Bố cục nút lưu riêng trên thiết bị này. Lưới 5×3 giống Stream Deck MK.2 / Stream Deck Mobile.</p>
+</div></div>
+<div id="toast"></div>
+<script type="module">
+const K = new URLSearchParams(location.search).get("k") || "";
+const D = await import("./deck.js?k=" + encodeURIComponent(K));
+const { ACTIONS, DEFAULT_PAGES, faceOf, keyDataUrl, toQuery, withDefaults } = D;
+const SIZES = [[5, 3], [4, 3], [3, 4], [4, 2], [8, 4]];
+const $ = (id) => document.getElementById(id);
+const store = { get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch { return d; } }, set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} } };
+
+let deck = store.get("hds-deck", null) || { size: [5, 3], pages: structuredClone(DEFAULT_PAGES) };
+let page = Math.min(store.get("hds-deck-page", 0), deck.pages.length - 1);
+let S = null, ok = false, blink = false, editing = false, editIdx = -1;
+const save = () => store.set("hds-deck", deck);
+
+function toast(t) { const el = $("toast"); el.textContent = t; el.classList.add("show"); clearTimeout(toast.t); toast.t = setTimeout(() => el.classList.remove("show"), 1600); }
+
+async function send(cmds) {
+	for (const c of cmds) {
+		try {
+			const r = await fetch("/api/cmd?k=" + encodeURIComponent(K) + "&" + toQuery(c), { cache: "no-store" });
+			if (!r.ok) toast("Mixer từ chối lệnh (mã truy cập?)");
+		} catch { toast("Mất kết nối mixer"); }
+	}
+	setTimeout(poll, 120);
+}
+
+function layout() {
+	const [cols, rows] = deck.size;
+	const g = $("grid");
+	const gap = Math.max(6, Math.min(14, Math.round(Math.min(innerWidth, innerHeight) / 50)));
+	const w = g.clientWidth, h = g.clientHeight;
+	const k = Math.floor(Math.min((w - gap * (cols - 1)) / cols, (h - gap * (rows - 1)) / rows));
+	g.style.setProperty("--gap", gap + "px");
+	g.style.gridTemplateColumns = `repeat(${cols}, ${k}px)`;
+	g.style.gridTemplateRows = `repeat(${rows}, ${k}px)`;
+}
+
+const faces = [];
+function draw() {
+	const [cols, rows] = deck.size;
+	const n = cols * rows;
+	const g = $("grid");
+	const keys = deck.pages[page].keys;
+	if (g.children.length !== n) {
+		g.innerHTML = "";
+		faces.length = 0;
+		for (let i = 0; i < n; i++) {
+			const el = document.createElement("div");
+			el.className = "key";
+			el.appendChild(document.createElement("img"));
+			bindKey(el, i);
+			g.appendChild(el);
+		}
+		layout();
+	}
+	for (let i = 0; i < n; i++) {
+		const el = g.children[i];
+		const k = keys[i];
+		if (!k) {
+			el.classList.add("empty");
+			el.firstChild.removeAttribute("src");
+			faces[i] = "";
+			continue;
+		}
+		el.classList.remove("empty");
+		const f = faceOf(k[0], k[1], ok ? S : null);
+		const url = keyDataUrl(f, f.blink && blink);
+		if (faces[i] !== url) { el.firstChild.src = url; faces[i] = url; }
+	}
+	const nav = $("pages");
+	nav.innerHTML = "";
+	deck.pages.forEach((p, i) => {
+		const b = document.createElement("button");
+		b.textContent = p.name;
+		b.className = i === page ? "on" : "";
+		b.onclick = () => { page = i; store.set("hds-deck-page", i); draw(); };
+		nav.appendChild(b);
+	});
+	if (draw.navCount !== deck.pages.length) { draw.navCount = deck.pages.length; layout(); }
+	const st = S?.status;
+	const sig = $("sig");
+	if (ok && st) {
+		sig.hidden = false;
+		const c = st.signal >= 2 ? "var(--red)" : st.signal === 1 ? "var(--yellow)" : "var(--green)";
+		sig.firstChild.style.background = c;
+		sig.lastChild.textContent = `${Math.round(st.fps)} fps · ⏱ ${st.on_air_text} · ${st.sound ? "🔊" : "🔇"}`;
+	} else sig.hidden = true;
+}
+
+function bindKey(el, i) {
+	const down = (e) => {
+		e.preventDefault();
+		el.classList.add("down");
+		const k = deck.pages[page].keys[i];
+		if (editing) { openEditor(i); return; }
+		if (!k) return;
+		if (navigator.vibrate) navigator.vibrate(12);
+		const a = ACTIONS[k[0]];
+		if (a) send(a.run(withDefaults(k[0], k[1]), S));
+	};
+	const up = () => el.classList.remove("down");
+	el.addEventListener("pointerdown", down);
+	el.addEventListener("pointerup", up);
+	el.addEventListener("pointerleave", up);
+	el.addEventListener("pointercancel", up);
+	el.addEventListener("contextmenu", (e) => e.preventDefault());
+}
+
+async function poll() {
+	if (poll.busy) return;
+	poll.busy = true;
+	try {
+		const r = await fetch("/api/state?k=" + encodeURIComponent(K), { cache: "no-store" });
+		if (r.status === 403) throw new Error("key");
+		S = await r.json();
+		ok = true;
+		setConn(true, "đã kết nối");
+	} catch (e) {
+		ok = false;
+		setConn(false, e.message === "key" ? "sai mã truy cập" : "mất kết nối");
+	}
+	poll.busy = false;
+	draw();
+}
+function setConn(good, text) { $("conn").firstChild.style.background = good ? "var(--green)" : "var(--red)"; $("conn").lastChild.textContent = text; }
+
+// ------------------------------------------------------------- editor
+const fAction = $("fAction");
+fAction.innerHTML = Object.entries(ACTIONS).map(([id, a]) => `<option value="${id}">${a.name}</option>`).join("");
+let draft = null;
+
+function fieldsHtml(id, s) {
+	return (ACTIONS[id].fields || []).map((f) => {
+		const v = s[f.key] ?? f.default ?? "";
+		if (f.type === "select") return `<label>${f.label}</label><select data-k="${f.key}">${f.options.map((o) => `<option value="${o.value}"${String(o.value) === String(v) ? " selected" : ""}>${o.label}</option>`).join("")}</select>`;
+		return `<label>${f.label}</label><input data-k="${f.key}" value="${String(v).replace(/"/g, "&quot;")}">`;
+	}).join("");
+}
+function readDraft() {
+	const s = {};
+	$("fFields").querySelectorAll("[data-k]").forEach((el) => (s[el.dataset.k] = el.value));
+	draft = [fAction.value, s];
+	const f = faceOf(draft[0], draft[1], ok ? S : null);
+	$("prev").innerHTML = `<img src="${keyDataUrl(f)}">`;
+}
+function openEditor(i) {
+	editIdx = i;
+	const k = deck.pages[page].keys[i] || ["source", {}];
+	fAction.value = k[0];
+	$("fFields").innerHTML = fieldsHtml(k[0], k[1] || {});
+	$("sheetTitle").textContent = `Nút ${i + 1} · trang “${deck.pages[page].name}”`;
+	readDraft();
+	$("sheet").classList.add("show");
+}
+fAction.onchange = () => { $("fFields").innerHTML = fieldsHtml(fAction.value, {}); readDraft(); };
+$("fFields").addEventListener("change", readDraft);
+$("fFields").addEventListener("input", readDraft);
+const close = () => { $("sheet").classList.remove("show"); document.querySelectorAll(".key.down").forEach((e) => e.classList.remove("down")); };
+$("bCancel").onclick = close;
+$("sheet").addEventListener("pointerdown", (e) => { if (e.target.id === "sheet") close(); });
+$("bSave").onclick = () => { deck.pages[page].keys[editIdx] = draft; save(); close(); faces.length = 0; draw(); };
+$("bClear").onclick = () => { deck.pages[page].keys[editIdx] = null; save(); close(); faces.length = 0; draw(); };
+$("bRename").onclick = () => { const n = prompt("Tên trang", deck.pages[page].name); if (n) { deck.pages[page].name = n.slice(0, 20); save(); draw(); } };
+$("bAddPage").onclick = () => { deck.pages.push({ name: `Trang ${deck.pages.length + 1}`, keys: [] }); page = deck.pages.length - 1; save(); close(); draw(); };
+$("bDelPage").onclick = () => { if (deck.pages.length > 1 && confirm(`Xoá trang “${deck.pages[page].name}”?`)) { deck.pages.splice(page, 1); page = 0; save(); close(); draw(); } };
+$("bReset").onclick = () => { if (confirm("Đưa toàn bộ nút về mặc định?")) { deck = { size: [5, 3], pages: structuredClone(DEFAULT_PAGES) }; page = 0; save(); close(); $("grid").innerHTML = ""; draw(); } };
+const sizeLabel = () => ($("bSize").textContent = `Lưới ${deck.size[0]}×${deck.size[1]}`);
+$("bSize").onclick = () => { const i = SIZES.findIndex((s) => s[0] === deck.size[0] && s[1] === deck.size[1]); deck.size = SIZES[(i + 1) % SIZES.length]; save(); sizeLabel(); $("grid").innerHTML = ""; draw(); };
+sizeLabel();
+$("bEdit").onclick = () => { editing = !editing; document.body.classList.toggle("edit", editing); $("bEdit").classList.toggle("on", editing); $("bEdit").textContent = editing ? "✓ Xong" : "✎ Sửa nút"; if (editing) toast("Chạm vào nút để đổi chức năng"); };
+$("bFull").onclick = async () => {
+	const d = document.documentElement;
+	try {
+		if (document.fullscreenElement || document.webkitFullscreenElement) await (document.exitFullscreen || document.webkitExitFullscreen).call(document);
+		else if (d.requestFullscreen) await d.requestFullscreen();
+		else if (d.webkitRequestFullscreen) d.webkitRequestFullscreen();
+		else toast("iPhone: bấm Chia sẻ → Thêm vào MH chính để mở toàn màn hình");
+	} catch { toast("iPhone: bấm Chia sẻ → Thêm vào MH chính để mở toàn màn hình"); }
+};
+addEventListener("resize", layout);
+setInterval(() => { blink = !blink; draw(); }, 700);
+setInterval(poll, 400);
+draw();
+poll();
+</script>
+</body></html>

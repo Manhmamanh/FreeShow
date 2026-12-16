@@ -1,0 +1,354 @@
+{
+	"$schema": "https://schemas.elgato.com/streamdeck/plugins/manifest.json",
+	"UUID": "com.haidangshow.mixer",
+	"Name": "Haidangshow Mixer",
+	"Version": "1.0.0.0",
+	"Author": "Haidangshow",
+	"Description": "Điều khiển Haidangshow Mixer từ Stream Deck và Stream Deck Mobile: nguồn hình, CUT/AUTO, REC, LIVE, slide, bút/laser, bố cục, PiP, lớp phủ, tỷ số… Nút đổi màu theo trạng thái thật (đang phát, preview, đang ghi).",
+	"Category": "Haidangshow Mixer",
+	"CategoryIcon": "imgs/plugin/category-icon",
+	"Icon": "imgs/plugin/marketplace",
+	"CodePath": "bin/plugin.js",
+	"SDKVersion": 2,
+	"Software": {
+		"MinimumVersion": "7.1"
+	},
+	"OS": [
+		{
+			"Platform": "mac",
+			"MinimumVersion": "13"
+		},
+		{
+			"Platform": "windows",
+			"MinimumVersion": "10"
+		}
+	],
+	"Nodejs": {
+		"Version": "24"
+	},
+	"Actions": [
+		{
+			"Name": "Nguồn hình",
+			"UUID": "com.haidangshow.mixer.source",
+			"Icon": "imgs/actions/source/icon",
+			"Tooltip": "Chọn nguồn vào Preview, hoặc đưa thẳng lên Program",
+			"Controllers": [
+				"Keypad"
+			],
+			"PropertyInspectorPath": "ui/inspector.html",
+			"UserTitleEnabled": false,
+			"States": [
+				{
+					"Image": "imgs/actions/source/key",
+					"ShowTitle": false
+				}
+			]
+		},
+		{
+			"Name": "CUT",
+			"UUID": "com.haidangshow.mixer.cut",
+			"Icon": "imgs/actions/cut/icon",
+			"Tooltip": "Chuyển Preview lên Program ngay lập tức",
+			"Controllers": [
+				"Keypad"
+			],
+			"PropertyInspectorPath": "ui/inspector.html",
+			"UserTitleEnabled": false,
+			"States": [
+				{
+					"Image": "imgs/actions/cut/key",
+					"ShowTitle": false
+				}
+			]
+		},
+		{
+			"Name": "AUTO",
+			"UUID": "com.haidangshow.mixer.auto",
+			"Icon": "imgs/actions/auto/icon",
+			"Tooltip": "Chuyển cảnh với hiệu ứng đang chọn",
+			"Controllers": [
+				"Keypad"
+			],
+			"PropertyInspectorPath": "ui/inspector.html",
+			"UserTitleEnabled": false,
+			"States": [
+				{
+					"Image": "imgs/actions/auto/key",
+					"ShowTitle": false
+				}
+			]
+		},
+		{
+			"Name": "Màn đen (FTB)",
+			"UUID": "com.haidangshow.mixer.ftb",
+			"Icon": "imgs/actions/ftb/icon",
+			"Tooltip": "Mờ dần về màn đen, bấm lần nữa để hiện lại",
+			"Controllers": [
+				"Keypad"
+			],
+			"PropertyInspectorPath": "ui/inspector.html",
+			"UserTitleEnabled": false,
+			"States": [
+				{
+					"Image": "imgs/actions/ftb/key",
+					"ShowTitle": false
+				}
+			]
+		},
+		{
+			"Name": "Kiểu chuyển cảnh",
+			"UUID": "com.haidangshow.mixer.transition",
+			"Icon": "imgs/actions/transition/icon",
+			"Tooltip": "Đổi hiệu ứng dùng cho AUTO",
+			"Controllers": [
+				"Keypad"
+			],
+			"PropertyInspectorPath": "ui/inspector.html",
+			"UserTitleEnabled": false,
+			"States": [
+				{
+					"Image": "imgs/actions/transition/key",
+					"ShowTitle": false
+				}
+			]
+		},
+		{
+			"Name": "Ghi hình (REC)",
+			"UUID": "com.haidangshow.mixer.rec",
+			"Icon": "imgs/actions/rec/icon",
+			"Tooltip": "Bắt đầu / dừng ghi hình Program",
+			"Controllers": [
+				"Keypad"
+			],
+			"PropertyInspectorPath": "ui/inspector.html",
+			"UserTitleEnabled": false,
+			"States": [
+				{
+					"Image": "imgs/actions/rec/key",
+					"ShowTitle": false
+				}
+			]
+		},
+		{
+			"Name": "Livestream (LIVE)",
+			"UUID": "com.haidangshow.mixer.live",
+			"Icon": "imgs/actions/live/icon",
+			"Tooltip": "Bắt đầu / dừng phát trực tiếp tới các nơi đã cài",
+			"Controllers": [
+				"Keypad"
+			],
+			"PropertyInspectorPath": "ui/inspector.html",
+			"UserTitleEnabled": false,
+			"States": [
+				{
+					"Image": "imgs/actions/live/key",
+					"ShowTitle": false
+				}
+			]
+		},
+		{
+			"Name": "Chuyển slide",
+			"UUID": "com.haidangshow.mixer.slide",
+			"Icon": "imgs/actions/slide/icon",
+			"Tooltip": "Trang trước / trang sau của tài liệu đang chiếu",
+			"Controllers": [
+				"Keypad"
+			],
+			"PropertyInspectorPath": "ui/inspector.html",
+			"UserTitleEnabled": false,
+			"States": [
+				{
+					"Image": "imgs/actions/slide/key",
+					"ShowTitle": false
+				}
+			]
+		},
+		{
+			"Name": "Công cụ trình chiếu",
+			"UUID": "com.haidangshow.mixer.tool",
+			"Icon": "imgs/actions/tool/icon",
+			"Tooltip": "Bật / tắt laser, bút, phấn, tiêu điểm, phóng to… trên Program",
+			"Controllers": [
+				"Keypad"
+			],
+			"PropertyInspectorPath": "ui/inspector.html",
+			"UserTitleEnabled": false,
+			"States": [
+				{
+					"Image": "imgs/actions/tool/key",
+					"ShowTitle": false
+				}
+			]
+		},
+		{
+			"Name": "Xoá / hoàn tác nét vẽ",
+			"UUID": "com.haidangshow.mixer.ink",
+			"Icon": "imgs/actions/ink/icon",
+			"Tooltip": "Xoá hết nét vẽ, hoàn tác nét cuối hoặc tắt công cụ",
+			"Controllers": [
+				"Keypad"
+			],
+			"PropertyInspectorPath": "ui/inspector.html",
+			"UserTitleEnabled": false,
+			"States": [
+				{
+					"Image": "imgs/actions/ink/key",
+					"ShowTitle": false
+				}
+			]
+		},
+		{
+			"Name": "Bố cục",
+			"UUID": "com.haidangshow.mixer.layout",
+			"Icon": "imgs/actions/layout/icon",
+			"Tooltip": "Chia đôi diễn giả/nội dung, cột khách, lưới khách…",
+			"Controllers": [
+				"Keypad"
+			],
+			"PropertyInspectorPath": "ui/inspector.html",
+			"UserTitleEnabled": false,
+			"States": [
+				{
+					"Image": "imgs/actions/layout/key",
+					"ShowTitle": false
+				}
+			]
+		},
+		{
+			"Name": "Khung hình nhỏ (PiP)",
+			"UUID": "com.haidangshow.mixer.pip",
+			"Icon": "imgs/actions/pip/icon",
+			"Tooltip": "Bật / tắt PiP, đổi hình dạng hoặc nguồn",
+			"Controllers": [
+				"Keypad"
+			],
+			"PropertyInspectorPath": "ui/inspector.html",
+			"UserTitleEnabled": false,
+			"States": [
+				{
+					"Image": "imgs/actions/pip/key",
+					"ShowTitle": false
+				}
+			]
+		},
+		{
+			"Name": "Lớp phủ",
+			"UUID": "com.haidangshow.mixer.overlay",
+			"Icon": "imgs/actions/overlay/icon",
+			"Tooltip": "Bật / tắt logo, ngày giờ, tỷ số, tên – chức danh, chữ chạy",
+			"Controllers": [
+				"Keypad"
+			],
+			"PropertyInspectorPath": "ui/inspector.html",
+			"UserTitleEnabled": false,
+			"States": [
+				{
+					"Image": "imgs/actions/overlay/key",
+					"ShowTitle": false
+				}
+			]
+		},
+		{
+			"Name": "Đồng hồ / bấm giờ",
+			"UUID": "com.haidangshow.mixer.timer",
+			"Icon": "imgs/actions/timer/icon",
+			"Tooltip": "Chạy / dừng / đặt lại đồng hồ đếm giờ hoặc giờ trận đấu",
+			"Controllers": [
+				"Keypad"
+			],
+			"PropertyInspectorPath": "ui/inspector.html",
+			"UserTitleEnabled": false,
+			"States": [
+				{
+					"Image": "imgs/actions/timer/key",
+					"ShowTitle": false
+				}
+			]
+		},
+		{
+			"Name": "Tỷ số",
+			"UUID": "com.haidangshow.mixer.score",
+			"Icon": "imgs/actions/score/icon",
+			"Tooltip": "Cộng / trừ điểm, ghi điểm theo luật môn thể thao, hoàn tác, sang set",
+			"Controllers": [
+				"Keypad"
+			],
+			"PropertyInspectorPath": "ui/inspector.html",
+			"UserTitleEnabled": false,
+			"States": [
+				{
+					"Image": "imgs/actions/score/key",
+					"ShowTitle": false
+				}
+			]
+		},
+		{
+			"Name": "Tắt / bật tiếng",
+			"UUID": "com.haidangshow.mixer.mute",
+			"Icon": "imgs/actions/mute/icon",
+			"Tooltip": "Tắt / bật tiếng một nguồn (micro, video, khách mời…)",
+			"Controllers": [
+				"Keypad"
+			],
+			"PropertyInspectorPath": "ui/inspector.html",
+			"UserTitleEnabled": false,
+			"States": [
+				{
+					"Image": "imgs/actions/mute/key",
+					"ShowTitle": false
+				}
+			]
+		},
+		{
+			"Name": "Khoá Program",
+			"UUID": "com.haidangshow.mixer.lock",
+			"Icon": "imgs/actions/lock/icon",
+			"Tooltip": "Khoá để không ai lỡ tay chuyển cảnh",
+			"Controllers": [
+				"Keypad"
+			],
+			"PropertyInspectorPath": "ui/inspector.html",
+			"UserTitleEnabled": false,
+			"States": [
+				{
+					"Image": "imgs/actions/lock/key",
+					"ShowTitle": false
+				}
+			]
+		},
+		{
+			"Name": "Trạng thái",
+			"UUID": "com.haidangshow.mixer.status",
+			"Icon": "imgs/actions/status/icon",
+			"Tooltip": "Xem FPS, tín hiệu, thời gian on-air, âm thanh",
+			"Controllers": [
+				"Keypad"
+			],
+			"PropertyInspectorPath": "ui/inspector.html",
+			"UserTitleEnabled": false,
+			"States": [
+				{
+					"Image": "imgs/actions/status/key",
+					"ShowTitle": false
+				}
+			]
+		},
+		{
+			"Name": "Lệnh tuỳ chỉnh",
+			"UUID": "com.haidangshow.mixer.custom",
+			"Icon": "imgs/actions/custom/icon",
+			"Tooltip": "Gửi lệnh bất kỳ, ví dụ: action=show&item=logo",
+			"Controllers": [
+				"Keypad"
+			],
+			"PropertyInspectorPath": "ui/inspector.html",
+			"UserTitleEnabled": false,
+			"States": [
+				{
+					"Image": "imgs/actions/custom/key",
+					"ShowTitle": false
+				}
+			]
+		}
+	]
+}

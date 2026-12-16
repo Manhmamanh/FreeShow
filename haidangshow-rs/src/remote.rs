@@ -9,6 +9,7 @@
 //!   GET /score?k=KEY                scorekeeper page (tap a side = that side won the rally)
 //!   GET /overlay?k=KEY              transparent overlay page for OBS Browser Source
 //!   GET /draw?k=KEY                 tablet page: draw / circle / annotate over the live program
+//!   GET /deck?k=KEY                 Stream Deck style key grid (pages of 5 x 3 keys, editable)
 //!   GET /program.jpg?k=KEY&n=N      latest program picture (204 when unchanged)
 
 use crossbeam_channel::{Receiver, Sender};
@@ -175,6 +176,9 @@ fn handle(mut stream: TcpStream, key: &str, tx: &Sender<Command>, state: &Mutex<
         "/score" => respond(&mut stream, "200 OK", "text/html; charset=utf-8", SCORE_HTML.as_bytes()),
         "/overlay" => respond(&mut stream, "200 OK", "text/html; charset=utf-8", OVERLAY_HTML.as_bytes()),
         "/draw" => respond(&mut stream, "200 OK", "text/html; charset=utf-8", DRAW_HTML.as_bytes()),
+        // Stream Deck style key grid; deck.js is shared with the Stream Deck plugin
+        "/deck" => respond(&mut stream, "200 OK", "text/html; charset=utf-8", DECK_HTML.as_bytes()),
+        "/deck.js" => respond(&mut stream, "200 OK", "text/javascript; charset=utf-8", DECK_JS.as_bytes()),
         "/program.jpg" => {
             let have = params.get("n").and_then(|n| n.parse().ok()).unwrap_or(0);
             let w = params.get("w").and_then(|n| n.parse().ok()).unwrap_or(1280u32).clamp(320, 1920);
@@ -205,6 +209,9 @@ fn handle(mut stream: TcpStream, key: &str, tx: &Sender<Command>, state: &Mutex<
         _ => respond(&mut stream, "404 Not Found", "text/plain", b"not found"),
     }
 }
+
+const DECK_HTML: &str = include_str!("../assets/deck/deck.html");
+const DECK_JS: &str = include_str!("../assets/deck/deck.js");
 
 const REMOTE_HTML: &str = r##"<!doctype html>
 <html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
@@ -605,6 +612,10 @@ mod tests {
         assert!(get("/overlay.png?k=key123&n=0").starts_with("HTTP/1.1 204"));
         assert!(get("/draw?k=key123").contains("ink_stroke"));
         assert!(get("/draw?k=key123").contains("Ẩn thanh"));
+        assert!(get("/deck?k=key123").contains("Haidangshow Deck"));
+        let js = get("/deck.js?k=key123");
+        assert!(js.contains("text/javascript") && js.contains("export const ACTIONS"));
+        assert!(get("/deck.js?k=wrong").starts_with("HTTP/1.1 403"));
         // no program picture yet (nothing composed in this test)
         assert!(get("/program.jpg?k=key123&n=0").starts_with("HTTP/1.1 204"));
         assert!(get("/api/cmd?k=key123&action=score&team=a&delta=1").contains("\"ok\":true"));

@@ -10,6 +10,7 @@ on:
       - "build/rust-mixer-*"
     paths:
       - "haidangshow-rs/**"
+      - "!haidangshow-rs/streamdeck/**"
       - ".github/workflows/rust-mixer-mac.yml"
   workflow_dispatch:
 
@@ -34,9 +35,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # arm64 builds natively on the Apple Silicon runner (the Intel pool is often not acquired)
+          # cross-compile arm64 on the Intel runner (the Apple Silicon pool is often not acquired)
           - arch: arm64
-            runner: macos-15
+            runner: macos-15-intel
             target: aarch64-apple-darwin
             native: false
             publish: true

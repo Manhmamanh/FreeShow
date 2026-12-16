@@ -26,6 +26,21 @@ impl GoLive {
         self.streamer.as_ref().map(|s| s.frame_slot())
     }
 
+    /// the operator asked to be live (connected or reconnecting)
+    pub(super) fn wanted(&self) -> bool {
+        self.want || self.streamer.is_some()
+    }
+
+    /// for the LAN remote: wanted, connected, elapsed seconds, elapsed text
+    pub(super) fn remote_json(&self) -> serde_json::Value {
+        let (on, secs) = match &self.streamer {
+            Some(s) => (true, s.elapsed().as_secs()),
+            None => (false, 0),
+        };
+        let health = self.health().map(|(l, t, _)| serde_json::json!({"level": l, "text": t}));
+        serde_json::json!({"want": self.want, "on": on, "secs": secs, "text": fmt_time(Duration::from_secs(secs)), "health": health, "error": self.error})
+    }
+
     /// for the program status bar: (0 good / 1 weak / 2 bad, short text, explanation);
     /// None when not live
     pub(super) fn health(&self) -> Option<(u8, String, String)> {

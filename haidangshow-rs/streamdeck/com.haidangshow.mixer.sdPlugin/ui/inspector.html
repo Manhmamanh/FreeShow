@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="vi"><head><meta charset="utf-8">
+<style>
+body{margin:0;padding:4px 10px 14px;background:#2d2d2d;color:#d8d8d8;font:12px/1.35 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
+.item{display:flex;align-items:center;gap:8px;margin:7px 0}
+.item>label{flex:0 0 92px;text-align:right;color:#9a9a9a}
+.item>.v{flex:1;min-width:0}
+input,select{width:100%;box-sizing:border-box;height:26px;background:#3d3d3d;border:1px solid #4a4a4a;border-radius:3px;color:#e8e8e8;padding:0 6px;font-size:12px}
+input:focus,select:focus{outline:1px solid #F37021}
+button{height:26px;padding:0 10px;background:#3d3d3d;border:1px solid #555;border-radius:3px;color:#e8e8e8;font-size:12px;cursor:pointer}
+button:hover{border-color:#F37021}
+.st{display:flex;align-items:center;gap:6px;color:#bbb}
+.dot{width:8px;height:8px;border-radius:50%;background:#777;flex:none}
+.sec{margin:12px 0 4px;padding-top:8px;border-top:1px solid #3f3f3f;color:#F37021;font-weight:700;letter-spacing:.03em;text-transform:uppercase;font-size:11px}
+.hint{color:#8d8d8d;font-size:11px;margin:4px 0 0 100px}
+#prev{width:72px;height:72px;border-radius:10px;overflow:hidden;margin-left:100px}
+#prev img{width:100%;height:100%}
+</style></head><body>
+<div class="sec">Kết nối mixer</div>
+<div class="item"><label>Link mixer</label><div class="v"><input id="link" placeholder="http://192.168.1.5:8090/?k=MÃ" spellcheck="false"></div></div>
+<div class="item"><label></label><div class="v st"><span class="dot" id="dot"></span><span id="status">Đang kiểm tra…</span></div></div>
+<div class="item"><label></label><div class="v"><button id="test">Kiểm tra kết nối</button></div></div>
+<p class="hint">Lấy link trong app Haidangshow: Lớp phủ → 📱 Điều khiển từ xa → tab <b>Stream Deck</b> → <b>Copy link cho plugin</b>. Link dùng chung cho mọi nút.</p>
+<div class="sec" id="actionTitle">Nút</div>
+<div id="fields"></div>
+<div class="item"><label>Xem trước</label><div class="v"></div></div>
+<div id="prev"></div>
+<script>
+// Stream Deck may call this before the module below has run: keep the arguments
+window.connectElgatoStreamDeckSocket = (...args) => { window.__sdArgs = args; if (window.__sdStart) window.__sdStart(...args); };
+</script>
+<script type="module">
+import { ACTIONS, faceOf, keyDataUrl, withDefaults } from "./deck.js";
+
+let ws, uuid, actionUUID, id, settings = {}, global = {}, inputs = [], audio = [];
+const $ = (x) => document.getElementById(x);
+const send = (o) => ws && ws.readyState === 1 && ws.send(JSON.stringify(o));
+const toPlugin = (payload) => send({ event: "sendToPlugin", action: actionUUID, context: uuid, payload });
+
+function optionsFor(f) {
+	// show source names when the mixer is connected
+	if (f.key === "n" && (inputs.length || audio.length)) {
+		const list = id === "mute" ? [...audio, ...inputs.filter((i) => !audio.some((a) => a.n === i.n))] : inputs;
+		const known = list.map((i) => ({ value: String(i.n), label: `${i.n}. ${i.name}` }));
+		const rest = f.options.filter((o) => o.value !== "" && !known.some((k) => k.value === o.value));
+		return [...f.options.filter((o) => o.value === ""), ...known, ...rest];
+	}
+	return f.options;
+}
+
+function drawFields() {
+	const a = ACTIONS[id];
+	$("actionTitle").textContent = a ? a.name : "Nút";
+	const s = withDefaults(id, settings);
+	$("fields").innerHTML = (a?.fields || []).map((f) => {
+		const v = String(s[f.key] ?? "");
+		const input = f.type === "select"
+			? `<select data-k="${f.key}">${optionsFor(f).map((o) => `<option value="${o.value}"${String(o.value) === v ? " selected" : ""}>${o.label}</option>`).join("")}</select>`
+			: `<input data-k="${f.key}" value="${v.replace(/"/g, "&quot;")}">`;
+		return `<div class="item"><label>${f.label}</label><div class="v">${input}</div></div>`;
+	}).join("") || `<p class="hint">Nút này không cần cài đặt.</p>`;
+	$("fields").querySelectorAll("[data-k]").forEach((el) => el.addEventListener(el.tagName === "INPUT" ? "input" : "change", () => {
+		settings[el.dataset.k] = el.value;
+		send({ event: "setSettings", context: uuid, payload: settings });
+		preview();
+	}));
+	preview();
+}
+
+function preview() {
+	$("prev").innerHTML = `<img src="${keyDataUrl(faceOf(id, settings, { inputs: inputs.map((i) => ({ ...i, id: -1 })), audio }))}">`;
+}
+
+function setStatus(ok, text) {
+	$("dot").style.background = ok ? "#1fd16b" : "#ff4d5e";
+	$("status").textContent = text;
+}
+
+$("link").addEventListener("change", () => {
+	global.link = $("link").value.trim();
+	send({ event: "setGlobalSettings", context: uuid, payload: global });
+	setStatus(false, "Đang kiểm tra…");
+	toPlugin({ event: "test", link: global.link });
+});
+$("test").addEventListener("click", () => {
+	setStatus(false, "Đang kiểm tra…");
+	toPlugin({ event: "test", link: $("link").value.trim() });
+});
+
+function start(port, piUuid, registerEvent, info, actionInfo) {
+	uuid = piUuid;
+	const ai = JSON.parse(actionInfo);
+	actionUUID = ai.action;
+	id = actionUUID.split(".").pop();
+	settings = ai.payload?.settings || {};
+	drawFields();
+	ws = new WebSocket(`ws://127.0.0.1:${port}`);
+	ws.onopen = () => {
+		send({ event: registerEvent, uuid });
+		send({ event: "getGlobalSettings", context: uuid });
+		toPlugin({ event: "hello" });
+	};
+	ws.onmessage = (m) => {
+		const msg = JSON.parse(m.data);
+		if (msg.event === "didReceiveGlobalSettings") {
+			global = msg.payload?.settings || {};
+			$("link").value = global.link || "";
+		} else if (msg.event === "sendToPropertyInspector" && msg.payload?.event === "status") {
+			setStatus(msg.payload.ok, msg.payload.text);
+			inputs = msg.payload.inputs || [];
+			audio = msg.payload.audio || [];
+			drawFields();
+		} else if (msg.event === "didReceiveSettings") {
+			settings = msg.payload?.settings || {};
+			drawFields();
+		}
+	};
+}
+if (window.__sdArgs) start(...window.__sdArgs);
+else window.__sdStart = start;
+</script>
+</body></html>

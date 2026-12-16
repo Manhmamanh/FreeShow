@@ -1,0 +1,5 @@
+node_modules/
+dist/
+com.haidangshow.mixer.sdPlugin/bin/
+com.haidangshow.mixer.sdPlugin/logs/
+com.haidangshow.mixer.sdPlugin/ui/deck.js

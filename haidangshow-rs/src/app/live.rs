@@ -397,6 +397,20 @@ impl App {
     fn state_json(&self) -> String {
         let (timer, _, _) = self.live.timer.display(&self.state.overlays.timer, now_secs());
         let inputs: Vec<serde_json::Value> = self.state.inputs.iter().enumerate().filter(|(_, i)| i.kind.has_picture()).map(|(n, i)| serde_json::json!({"n": n + 1, "id": i.id, "name": i.name, "kind": i.kind.label()})).collect();
+        let audio: Vec<serde_json::Value> = self.state.inputs.iter().enumerate().filter(|(_, i)| matches!(i.kind, InputKind::Microphone | InputKind::AudioFile | InputKind::Video | InputKind::Guest | InputKind::Ndi) || i.linked_mic.is_some()).map(|(n, i)| serde_json::json!({"n": n + 1, "id": i.id, "name": i.name, "muted": i.muted})).collect();
+        let rec = match &self.recording {
+            Some((r, _)) => {
+                let s = r.elapsed().as_secs();
+                serde_json::json!({"on": true, "secs": s, "text": format!("{:02}:{:02}:{:02}", s / 3600, (s % 3600) / 60, s % 60)})
+            }
+            None => serde_json::json!({"on": false, "secs": 0, "text": "00:00:00"}),
+        };
+        let pips: Vec<serde_json::Value> = self.state.pips.iter().enumerate().map(|(n, p)| match p {
+            Some(p) => serde_json::json!({"slot": n + 1, "set": true, "on": p.enabled, "input": p.input_id, "shape": p.shape.id(), "name": self.state.input(p.input_id).map(|i| i.name.as_str()).unwrap_or("")}),
+            None => serde_json::json!({"slot": n + 1, "set": false, "on": false}),
+        }).collect();
+        // page of the document on air (else in preview)
+        let page = [self.state.program, self.state.preview].into_iter().flatten().filter_map(|id| self.state.input(id)).find(|i| i.kind == InputKind::Document).map(|i| serde_json::json!({"name": i.name, "page": i.page + 1}));
         let sc = &self.state.overlays.score;
         let board = serde_json::json!({
             "sport": sc.sport.id(),
@@ -425,6 +439,20 @@ impl App {
             "locked": self.live.locked,
             "board": board,
             "layout": {"kind": self.state.scene.kind.id(), "people": self.state.scene.people, "left": self.state.scene.people_left},
+            // for the deck page and the Stream Deck plugin
+            "audio": audio,
+            "rec": rec,
+            "live": self.golive.remote_json(),
+            "status": self.status_json(),
+            "pips": pips,
+            "transition": self.state.transition.label(),
+            "transitions": TransitionKind::ALL.iter().map(|t| t.label()).collect::<Vec<_>>(),
+            "in_transition": self.transition.is_some(),
+            "ftb": self.ftb_return.is_some(),
+            "ink_tool": self.live.ink.tool.id(),
+            "ink_strokes": self.live.ink.strokes.len(),
+            "page": page,
+            "layouts": crate::layout::SceneKind::ALL.iter().map(|k| serde_json::json!({"id": k.id(), "label": k.label()})).collect::<Vec<_>>(),
         })
         .to_string()
     }
@@ -568,6 +596,68 @@ impl App {
                 "reset" => self.live.timer.reset(),
                 _ => self.live.timer.toggle(),
             },
+            "rec" => {
+                let on = self.recording.is_some();
+                if want(c.get("op"), on) != on {
+                    self.toggle_rec();
+                }
+            }
+            "live" => {
+                let on = self.golive.wanted();
+                if want(c.get("op"), on) != on {
+                    if on {
+                        self.stop_live();
+                    } else {
+                        self.go_live();
+                    }
+                }
+            }
+            // pip&slot=1..4 [&op=on|off|toggle] [&shape=circle] [&n=input number]
+            "pip" => {
+                let slot = c.get("slot").and_then(|s| s.parse::<usize>().ok()).unwrap_or(1).clamp(1, crate::state::PIP_SLOTS) - 1;
+                let input = c.get("n").and_then(|n| n.parse::<usize>().ok()).and_then(|n| n.checked_sub(1)).and_then(|i| self.state.inputs.get(i)).map(|i| i.id);
+                let target = (self.state.settings.width, self.state.settings.height);
+                if self.state.pips[slot].is_none() {
+                    match input.or(self.state.preview).or_else(|| self.state.inputs.iter().find(|i| i.kind.has_picture()).map(|i| i.id)) {
+                        Some(id) => self.state.pips[slot] = Some(crate::state::Pip::preset(id, slot)),
+                        None => {
+                            self.toast("Điều khiển từ xa: chưa có nguồn hình cho PiP");
+                            return;
+                        }
+                    }
+                }
+                if let Some(p) = self.state.pips[slot].as_mut() {
+                    if let Some(id) = input {
+                        p.input_id = id;
+                    }
+                    if let Some(sh) = c.get("shape").and_then(crate::state::PipShape::from_id) {
+                        p.shape = sh;
+                        super::keep_pip_inside(p, target);
+                    }
+                    if c.get("op").is_some() || (input.is_none() && c.get("shape").is_none()) {
+                        p.enabled = want(c.get("op"), p.enabled);
+                    }
+                }
+            }
+            // mute&n=input number [&op=on|off|toggle]  (on = muted)
+            "mute" => {
+                let n = c.get("n").and_then(|n| n.parse::<usize>().ok()).unwrap_or(0);
+                if let Some(i) = n.checked_sub(1).and_then(|i| self.state.inputs.get_mut(i)) {
+                    i.muted = want(c.get("op"), i.muted);
+                }
+            }
+            // transition&kind=cut|fade|wipe|slide|push|zoom|next
+            "transition" => {
+                let all = TransitionKind::ALL;
+                let k = match c.get("kind").unwrap_or("next") {
+                    "next" => Some(all[(all.iter().position(|k| *k == self.state.transition).unwrap_or(0) + 1) % all.len()]),
+                    k => all.into_iter().find(|t| t.label().eq_ignore_ascii_case(k)),
+                };
+                if let Some(k) = k {
+                    self.state.transition = k;
+                }
+            }
+            "lock" => self.live.locked = want(c.get("op"), self.live.locked),
             "cut" => self.take(TransitionKind::Cut),
             "auto" => self.take(self.state.transition),
             "ftb" => self.fade_to_black(),
@@ -640,6 +730,18 @@ impl App {
         }
     }
 
+}
+
+/// op=on|off|toggle (also 1/0, start/stop) applied to the current value
+fn want(op: Option<&str>, now: bool) -> bool {
+    match op {
+        Some("on" | "1" | "true" | "start") => true,
+        Some("off" | "0" | "false" | "stop") => false,
+        _ => !now,
+    }
+}
+
+impl App {
     /// change the page of the document on air (else the one in preview)
     pub(super) fn page_on_air(&mut self, delta: i32) {
         let is_doc = |id: Option<u32>| id.filter(|id| self.state.input(*id).is_some_and(|i| i.kind == InputKind::Document));
@@ -1477,7 +1579,8 @@ impl App {
     }
 
     fn card_remote(&mut self, ui: &mut egui::Ui) {
-        let page = ["/", "/score", "/overlay", "/draw"][self.live.qr_page.min(3) as usize];
+        let page = ["/", "/score", "/overlay", "/draw", "/deck"][self.live.qr_page.min(4) as usize];
+        let base = self.remote_page("/");
         let url = self.remote_page(page);
         let error = self.live.remote_error.as_ref().map(|(e, _)| e.clone());
         let mut on = self.state.settings.remote_enabled;
@@ -1488,7 +1591,7 @@ impl App {
         card(ui, "📱 Điều khiển từ xa", Some(&mut on), |ui| {
             ui.label(RichText::new("Điện thoại, Companion / Stream Deck, OBS… cùng mạng Wi-Fi/LAN.").small().color(MUTED));
             ui.horizontal(|ui| {
-                for (i, (t, tip)) in [("Bảng điều khiển", "CUT/AUTO, tên khách, chữ chạy, đồng hồ, tỷ số"), ("Chấm điểm", "Trang tỷ số cho trọng tài / người chấm: chạm bên thắng pha bóng"), ("Lớp phủ OBS", "Dán vào OBS → Browser Source (1920 x 1080): lớp phủ trong suốt"), ("Vẽ iPad", "Mở trên iPad / máy tính bảng: khoanh, gạch chân, mũi tên, chú thích lên slide bằng bút hoặc ngón tay")].iter().enumerate() {
+                for (i, (t, tip)) in [("Bảng điều khiển", "CUT/AUTO, tên khách, chữ chạy, đồng hồ, tỷ số"), ("Chấm điểm", "Trang tỷ số cho trọng tài / người chấm: chạm bên thắng pha bóng"), ("Lớp phủ OBS", "Dán vào OBS → Browser Source (1920 x 1080): lớp phủ trong suốt"), ("Vẽ iPad", "Mở trên iPad / máy tính bảng: khoanh, gạch chân, mũi tên, chú thích lên slide bằng bút hoặc ngón tay"), ("Stream Deck", "Bàn phím 5×3 kiểu Stream Deck trên điện thoại / máy tính bảng, và link cho plugin Stream Deck")].iter().enumerate() {
                     if ui.selectable_label(qr_page == i as u8, *t).on_hover_text(*tip).clicked() {
                         qr_page = i as u8;
                     }
@@ -1505,11 +1608,18 @@ impl App {
                             copy = Some(u.clone());
                         }
                         if ui.button("Copy API mẫu").on_hover_text("Lệnh đội A thắng 1 pha bóng, dán vào Companion (Generic HTTP → GET)").clicked() {
-                            copy = Some(format!("{}/api/cmd?k={}&action=point&team=a", u.split('?').next().unwrap_or(u).trim_end_matches("/score").trim_end_matches("/overlay").trim_end_matches('/'), self.state.settings.remote_key));
+                            let root = base.as_deref().unwrap_or(u).split('?').next().unwrap_or(u).trim_end_matches('/');
+                            copy = Some(format!("{root}/api/cmd?k={}&action=point&team=a", self.state.settings.remote_key));
+                        }
+                        if qr_page == 4 && ui.button("Copy link cho plugin").on_hover_text("Dán vào ô \"Link mixer\" của plugin Haidangshow trong app Stream Deck").clicked() {
+                            copy = base.clone();
                         }
                     });
                     if qr_page == 3 {
                         ui.label(RichText::new("Quét bằng iPad (cùng Wi-Fi) → vẽ bằng Apple Pencil hoặc ngón tay lên hình Program. Bật \"Chỉ bút\" để tay chạm không vẽ nhầm.").small().color(MUTED));
+                    }
+                    if qr_page == 4 {
+                        ui.label(RichText::new("Quét bằng điện thoại → 3 trang nút 5×3 (Điều khiển, Trình chiếu, Thể thao), bấm \"✎ Sửa nút\" để đổi. Plugin Stream Deck / Stream Deck Mobile: bấm \"Copy link cho plugin\" rồi dán vào ô Link mixer.").small().color(MUTED));
                     }
                     if qr_page == 2 {
                         ui.label(RichText::new("OBS → Nguồn + → Browser → dán link, Rộng 1920, Cao 1080. Nền trong suốt, chỉ có đồ hoạ (tỷ số, tên, giờ…).").small().color(MUTED));

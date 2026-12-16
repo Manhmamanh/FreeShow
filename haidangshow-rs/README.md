@@ -188,6 +188,7 @@ Lớp phủ → 📱 Điều khiển từ xa → bật, chọn trang rồi quét
 - **Chấm điểm** (`/score`): 2 ô lớn, **chạm bên thắng pha bóng**; ↺ Hoàn tác, −1, đổi giao, set kế, đổi bên, trận mới; chọn môn, sửa tên đội/giải/luật. Bóng rổ có +2/+3/lỗi, bóng đá có thẻ đỏ + đồng hồ. Nhiều điện thoại mở cùng lúc được (trọng tài + bàn kỹ thuật), tất cả đồng bộ.
 - **Lớp phủ OBS** (`/overlay`): trang nền trong suốt cho OBS Browser Source (1920 × 1080) — xem mục Livestream.
 - **Vẽ iPad** (`/draw`): bàn diễn giả — xem mục Chế độ diễn giả.
+- **Stream Deck** (`/deck`): bàn phím 5×3 kiểu Stream Deck ngay trên điện thoại / iPad — xem mục Stream Deck.
 
 API cho phần mềm khác (GET, mọi lệnh cần `k=` mã truy cập hiện trong app; nút *Copy API mẫu*):
 ```
@@ -214,11 +215,42 @@ http://IP:8090/api/cmd?k=MA&action=layout&kind=split&people=1   bố cục: full
 http://IP:8090/api/cmd?k=MA&action=page&delta=1
 http://IP:8090/api/cmd?k=MA&action=ink&tool=laser              tool: off|pointer|laser|spotlight|zoom|pen|highlighter|chalk|circle|underline|arrow|rect|text|eraser; op=clear|undo
 http://IP:8090/api/cmd?k=MA&action=ink_stroke&tool=circle&color=f37021&w=6&pts=1000,1000;4000,3000&done=1   vẽ (toạ độ 0–10000); text=… cho chú thích
+http://IP:8090/api/cmd?k=MA&action=rec&op=toggle               ghi hình; op: on|off|toggle
+http://IP:8090/api/cmd?k=MA&action=live&op=toggle              livestream; op: on|off|toggle
+http://IP:8090/api/cmd?k=MA&action=pip&slot=1&op=toggle        PiP 1–4; shape=rect|square|circle|diamond|portrait; n=nguồn
+http://IP:8090/api/cmd?k=MA&action=mute&n=7                    tắt/bật tiếng nguồn 7; op: on|off|toggle (on = tắt tiếng)
+http://IP:8090/api/cmd?k=MA&action=transition&kind=next        kiểu chuyển cảnh: CUT|FADE|WIPE|SLIDE|PUSH|ZOOM|next
+http://IP:8090/api/cmd?k=MA&action=lock                        khoá / mở khoá Program
 http://IP:8090/program.jpg?k=MA                                ảnh Program hiện tại (JPEG)
 ```
 Bitfocus Companion: module *Generic HTTP* → GET URL ở trên. Đổi mã truy cập thì link cũ hết hiệu lực.
 
+`/api/state` còn có `rec`, `live`, `status` (fps, tín hiệu 0/1/2, thời gian on-air, có tiếng), `pips`, `audio` (nguồn có tiếng + đang tắt tiếng), `transition`, `ink_tool`, `page` (trang tài liệu đang chiếu).
+
 `/api/state` có thêm mục `board` (môn, điểm đang hiện "AD"/"40", set, set thắng, bên giao, gọi điểm pickleball, người thắng) để app/đồ hoạ khác dùng.
+
+## Stream Deck & Stream Deck Mobile
+Hai cách, dùng cùng một bộ nút (nút đổi màu theo trạng thái thật: viền **đỏ = đang phát**, **xanh = preview**, REC/LIVE nhấp nháy kèm thời gian, tỷ số, giờ trận, FPS…):
+
+**1. Plugin Stream Deck** (Stream Deck thật hoặc Stream Deck Mobile; cần app Stream Deck **7.1+** trên Mac)
+1. Tải file `com.haidangshow.mixer.streamDeckPlugin` → bấm đúp → app Stream Deck tự cài.
+2. Trong Haidangshow: Lớp phủ → 📱 Điều khiển từ xa → bật → tab **Stream Deck** → **Copy link cho plugin**.
+3. App Stream Deck: cột bên phải có nhóm **Haidangshow Mixer** → kéo nút vào bàn phím (vd. thư mục *Haidangshow*) → ô **Link mixer** dán link → thấy chấm xanh "Đã kết nối" là xong. Link dùng chung cho mọi nút.
+4. Mỗi nút có cài đặt riêng (Nguồn số mấy, PiP nào, hình dạng, công cụ, đội…); danh sách nguồn hiện đúng tên trong mixer.
+
+Nút có sẵn: Nguồn hình (Preview / Program CUT / Program AUTO), CUT, AUTO, Màn đen, Kiểu chuyển cảnh, REC, LIVE, Chuyển slide, Công cụ trình chiếu (laser, bút, phấn, tiêu điểm, phóng to, khoanh, mũi tên…), Xoá/hoàn tác nét vẽ, Bố cục, PiP, Lớp phủ, Đồng hồ/giờ trận, Tỷ số (+1/−1/thắng pha/hoàn tác/set mới/đổi sân), Tắt/bật tiếng, Khoá Program, Trạng thái (FPS + tín hiệu), Lệnh tuỳ chỉnh (`action=...`).
+
+Gợi ý xếp 15 nút (5×3, giống trang `/deck`):
+
+| | 1 | 2 | 3 | 4 | 5 |
+|---|---|---|---|---|---|
+| Hàng 1 | Nguồn 1 | Nguồn 2 | Nguồn 3 | Nguồn 4 | Trạng thái |
+| Hàng 2 | Nguồn 5 | Nguồn 6 | Kiểu chuyển cảnh | AUTO | CUT |
+| Hàng 3 | REC | LIVE | Bố cục | PiP 1 | Màn đen |
+
+**2. Trang `/deck`** (không cần cài gì): tab **Stream Deck** → quét QR bằng điện thoại/iPad. 3 trang nút: *Điều khiển*, *Trình chiếu*, *Thể thao*. **✎ Sửa nút** → chạm nút để đổi chức năng, thêm/đổi tên trang, đổi lưới (5×3, 4×3, 3×4, 4×2, 8×4). Bố cục lưu trên từng máy. iPhone: Chia sẻ → *Thêm vào MH chính* để mở toàn màn hình.
+
+Mixer và máy chạy Stream Deck khác nhau thì dùng IP trong link (cùng Wi-Fi/LAN); cùng một máy thì link `http://127.0.0.1:8090/?k=MÃ` cũng được.
 
 ## 📡 Livestream & OBS (chân trang → Livestream, hoặc nút 📡 LIVE cạnh REC)
 - **Nơi phát**: YouTube (rtmp://a.rtmp.youtube.com/live2), Facebook (rtmps://live-api-s.facebook.com:443/rtmp/), TikTok (dán Server URL + khoá từ TikTok LIVE Producer — tài khoản cần đủ điều kiện live bằng phần mềm), RTMP khác (Twitch, Restream, máy chủ riêng). Bật nhiều nơi cùng lúc được. Dán cả URL đầy đủ vào ô khoá cũng được.
@@ -269,6 +301,8 @@ FFmpeg đóng gói không có SRT, nên dùng UDP/NDI để vào OBS.
 - NDI, quay cửa sổ, nhận diện màn hình và thời tiết chưa thử trên máy thật (container build là Linux, không có Internet ra ngoài) — cần anh test và báo lỗi.
 
 ## Dev
+Plugin Stream Deck (`streamdeck/`): `npm ci && npm run build && npx streamdeck pack com.haidangshow.mixer.sdPlugin`. Bộ nút dùng chung với `/deck` nằm ở `assets/deck/deck.js`; thêm/sửa nút xong chạy `npm run assets` (cần Playwright) để sinh lại manifest + ảnh. Thử với mixer đang chạy: `HDS_LINK="http://127.0.0.1:8090/?k=MÃ" npm test`.
+
 ```bash
 cargo test --lib
 cargo run --release

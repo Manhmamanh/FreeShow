@@ -1,0 +1,24 @@
+{
+  "name": "haidangshow-streamdeck",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Stream Deck / Stream Deck Mobile plugin for Haidangshow Mixer",
+  "type": "module",
+  "scripts": {
+    "build": "rollup -c && node scripts/copy-ui.mjs",
+    "assets": "node scripts/make-assets.mjs",
+    "validate": "streamdeck validate com.haidangshow.mixer.sdPlugin",
+    "pack": "streamdeck pack com.haidangshow.mixer.sdPlugin --output dist --force",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "@elgato/streamdeck": "3.0.8"
+  },
+  "devDependencies": {
+    "@elgato/cli": "1.10.7",
+    "@rollup/plugin-commonjs": "^29.0.2",
+    "@rollup/plugin-node-resolve": "^15.2.2",
+    "@rollup/plugin-terser": "^1.0.0",
+    "rollup": "^4.0.2"
+  }
+}
