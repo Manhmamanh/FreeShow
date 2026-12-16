@@ -139,7 +139,7 @@ impl App {
             });
         });
         let inputs: Vec<Input> = self.state.inputs.iter().filter(|i| i.has_sound()).cloned().collect();
-        let height = ui.available_height().max(260.0);
+        let height = ui.available_height().max(190.0);
         egui::ScrollArea::horizontal().auto_shrink([false, false]).show(ui, |ui| {
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 5.0;
@@ -190,7 +190,7 @@ impl App {
                 } else {
                     ui.label(RichText::new(if on_air { "● ON AIR" } else if audible { "có tiếng" } else { "không ra" }).size(9.5).color(if on_air { PGM } else if audible { PVW } else { MUTED }));
                 }
-                let fader_h = (height - 150.0 - if input.kind == InputKind::Camera { 26.0 } else { 0.0 }).max(110.0);
+                let fader_h = (height - 150.0 - if input.kind == InputKind::Camera { 26.0 } else { 0.0 }).max(48.0);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 3.0;
                     ui.add_space(2.0);
@@ -250,7 +250,7 @@ impl App {
                 ui.label(RichText::new("🔊").size(14.0));
                 ui.label(RichText::new("MASTER").small().strong().color(Color32::WHITE));
                 ui.label(RichText::new("tiếng tổng").size(9.5).color(MUTED));
-                let fader_h = (height - 150.0).max(110.0);
+                let fader_h = (height - 150.0).max(48.0);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 3.0;
                     self.led_meter(ui, MASTER_ID, level, fader_h);

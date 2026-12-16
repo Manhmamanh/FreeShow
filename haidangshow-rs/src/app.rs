@@ -2135,12 +2135,32 @@ impl eframe::App for App {
         if self.dock != Dock::None {
             egui::TopBottomPanel::bottom("dock").resizable(true).frame(egui::Frame::new().fill(PANEL).inner_margin(10)).show(ctx, |ui| self.dock_panel(ui));
         }
-        egui::SidePanel::right("audio").resizable(true).default_width(270.0).min_width(180.0).frame(egui::Frame::new().fill(PANEL).inner_margin(8)).show(ctx, |ui| self.audio_panel(ui));
         egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(8)).show(ctx, |ui| {
+            // Preview | transition | Program across the whole width; sources and the audio mixer share
+            // the row below. The monitors stop growing when they would leave less than ~40 % below.
+            // Short of height (a dock open, a small window) the mixer goes back to a full-height column.
+            let audio_panel = |total: f32| {
+                egui::SidePanel::right("audio")
+                    .resizable(true)
+                    .default_width(300.0)
+                    .min_width(180.0)
+                    .max_width((total * 0.6).max(200.0))
+                    .show_separator_line(false)
+                    .frame(egui::Frame::new().fill(PANEL).corner_radius(8).inner_margin(8).outer_margin(egui::Margin { left: 6, ..Default::default() }))
+            };
+            let compact = ui.available_height() < 600.0;
+            if compact {
+                let w = ui.available_width();
+                audio_panel(w).show_inside(ui, |ui| self.audio_panel(ui));
+            }
             let total = ui.available_width();
             let col = 186.0;
-            let mon = ((total - col - 2.0 * ui.spacing().item_spacing.x) / 2.0).max(200.0);
+            let gap = ui.spacing().item_spacing.x;
+            let by_width = ((total - col - 2.0 * gap) / 2.0).max(200.0);
+            let by_height = ((ui.available_height() * 0.6 - 110.0) * 16.0 / 9.0).max(440.0);
+            let mon = if compact { by_width } else { by_width.min(by_height) };
             ui.horizontal_top(|ui| {
+                ui.add_space(((total - 2.0 * mon - col - 2.0 * gap) / 2.0).max(0.0));
                 let pvw = self.state.preview;
                 let pvw_name = pvw.and_then(|id| self.state.input(id)).map(|i| i.name.clone()).unwrap_or_default();
                 let (pvw_aspect, pvw_uv) = pvw.map(|id| self.picture_view(id)).unwrap_or((16.0 / 9.0, FULL_UV));
@@ -2170,6 +2190,9 @@ impl eframe::App for App {
                 });
             });
             ui.add_space(6.0);
+            if !compact {
+                audio_panel(total).show_inside(ui, |ui| self.audio_panel(ui));
+            }
             self.tiles(ui);
         });
         self.add_window(ctx);
