@@ -25,6 +25,7 @@ mod presenter;
 mod scene;
 mod status;
 mod tiles;
+mod titles;
 use live::Live;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;

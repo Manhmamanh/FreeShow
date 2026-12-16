@@ -77,6 +77,8 @@ enum Cmd {
     Navigate(String),
     Reload,
     Scroll(f64),
+    /// run JavaScript in the page (graphics templates)
+    Eval(String),
 }
 
 struct Shared {
@@ -93,13 +95,22 @@ pub struct WebPage {
 
 impl WebPage {
     pub fn open(url: &str, w: u32, h: u32) -> Self {
+        Self::start(url, w, h, false)
+    }
+
+    /// page on a transparent background (graphics templates laid over the program)
+    pub fn open_transparent(url: &str, w: u32, h: u32) -> Self {
+        Self::start(url, w, h, true)
+    }
+
+    fn start(url: &str, w: u32, h: u32, transparent: bool) -> Self {
         let (source, pusher) = Source::pushed(w, h);
         let shared = Arc::new(Shared { status: Mutex::new(WebStatus::Starting), title: Mutex::new(String::new()), stop: AtomicBool::new(false) });
         let (tx, rx) = mpsc::unbounded_channel();
         let s = shared.clone();
         let url = normalize_url(url);
         runtime().spawn(async move {
-            if let Err(e) = run(url, w, h, s.clone(), pusher, rx).await {
+            if let Err(e) = run(url, w, h, transparent, s.clone(), pusher, rx).await {
                 log::warn!("web: {e}");
                 *s.status.lock().unwrap() = WebStatus::Error(e);
             }
@@ -126,6 +137,11 @@ impl WebPage {
     /// scroll by `dy` pixels (positive = down)
     pub fn scroll(&self, dy: f64) {
         let _ = self.cmd.send(Cmd::Scroll(dy));
+    }
+
+    /// run JavaScript in the page
+    pub fn eval(&self, js: &str) {
+        let _ = self.cmd.send(Cmd::Eval(js.to_string()));
     }
 }
 
@@ -214,7 +230,8 @@ impl Cdp {
     }
 }
 
-async fn run(url: String, w: u32, h: u32, shared: Arc<Shared>, pusher: FramePusher, mut cmds: mpsc::UnboundedReceiver<Cmd>) -> Result<(), String> {
+#[allow(clippy::too_many_arguments)]
+async fn run(url: String, w: u32, h: u32, transparent: bool, shared: Arc<Shared>, pusher: FramePusher, mut cmds: mpsc::UnboundedReceiver<Cmd>) -> Result<(), String> {
     let (browser, ws_url) = tokio::task::spawn_blocking(move || launch(w, h)).await.map_err(|e| e.to_string())??;
     let _browser = browser;
     let ws = connect_ws(&ws_url).await?;
@@ -234,6 +251,11 @@ async fn run(url: String, w: u32, h: u32, shared: Arc<Shared>, pusher: FramePush
     let mut start_id = 0u64;
     let mut frame_wait: Option<Instant> = None;
     let mut kicks = 0u32;
+    // a transparent page needs PNG frames (JPEG has no alpha)
+    let cast = if transparent { json!({"format": "png", "maxWidth": w, "maxHeight": h, "everyNthFrame": 1}) } else { json!({"format": "jpeg", "quality": 85, "maxWidth": w, "maxHeight": h, "everyNthFrame": 1}) };
+    let background = if transparent { json!({"color": {"r": 0, "g": 0, "b": 0, "a": 0}}) } else { json!({"color": {"r": 255, "g": 255, "b": 255, "a": 1}}) };
+    // scripts sent before the page is attached run once it is
+    let mut queued: Vec<String> = Vec::new();
 
     loop {
         tokio::select! {
@@ -263,10 +285,13 @@ async fn run(url: String, w: u32, h: u32, shared: Arc<Shared>, pusher: FramePush
                     let s = Some(sid.as_str());
                     cdp.send("Page.enable", json!({}), s).await?;
                     cdp.send("Emulation.setDeviceMetricsOverride", json!({"width": w, "height": h, "deviceScaleFactor": 1, "mobile": false}), s).await?;
-                    cdp.send("Emulation.setDefaultBackgroundColorOverride", json!({"color": {"r": 255, "g": 255, "b": 255, "a": 1}}), s).await?;
-                    cdp.send("Page.startScreencast", json!({"format": "jpeg", "quality": 85, "maxWidth": w, "maxHeight": h, "everyNthFrame": 1}), s).await?;
+                    cdp.send("Emulation.setDefaultBackgroundColorOverride", background.clone(), s).await?;
+                    cdp.send("Page.startScreencast", cast.clone(), s).await?;
                     cdp.send("Page.navigate", json!({"url": url}), s).await?;
                     *shared.status.lock().unwrap() = WebStatus::Loading;
+                    for js in queued.drain(..) {
+                        cdp.send("Runtime.evaluate", json!({"expression": js}), s).await?;
+                    }
                     session = Some(sid);
                 }
                 match msg.get("method").and_then(|m| m.as_str()) {
@@ -292,7 +317,7 @@ async fn run(url: String, w: u32, h: u32, shared: Arc<Shared>, pusher: FramePush
                                 }
                                 break;
                             };
-                            if let Some(rgba) = decode_frame(&data, pusher.width, pusher.height) {
+                            if let Some(rgba) = decode_frame(&data, pusher.width, pusher.height, transparent) {
                                 pusher.push_rgba(rgba);
                                 let mut st = shared.status.lock().unwrap();
                                 if *st == WebStatus::Loading {
@@ -334,6 +359,10 @@ async fn run(url: String, w: u32, h: u32, shared: Arc<Shared>, pusher: FramePush
                     Cmd::Scroll(dy) => {
                         cdp.send("Input.dispatchMouseEvent", json!({"type": "mouseWheel", "x": w / 2, "y": h / 2, "deltaX": 0, "deltaY": dy}), s).await?;
                     }
+                    Cmd::Eval(js) if s.is_none() => queued.push(js),
+                    Cmd::Eval(js) => {
+                        cdp.send("Runtime.evaluate", json!({"expression": js}), s).await?;
+                    }
                 }
             }
             _ = tick.tick() => {
@@ -351,7 +380,7 @@ async fn run(url: String, w: u32, h: u32, shared: Arc<Shared>, pusher: FramePush
                     kick_at = None;
                     kicks += 1;
                     cdp.send("Page.stopScreencast", json!({}), s).await?;
-                    start_id = cdp.send("Page.startScreencast", json!({"format": "jpeg", "quality": 85, "maxWidth": w, "maxHeight": h, "everyNthFrame": 1}), s).await?;
+                    start_id = cdp.send("Page.startScreencast", cast.clone(), s).await?;
                     frame_wait = Some(now);
                 }
             }
@@ -359,14 +388,15 @@ async fn run(url: String, w: u32, h: u32, shared: Arc<Shared>, pusher: FramePush
     }
 }
 
-/// base64 JPEG → RGBA canvas of `w`x`h` (centered when the frame is smaller)
-fn decode_frame(b64: &str, w: u32, h: u32) -> Option<Vec<u8>> {
+/// base64 JPEG (or PNG with alpha) → RGBA canvas of `w`x`h` (centered when the frame is smaller)
+fn decode_frame(b64: &str, w: u32, h: u32, transparent: bool) -> Option<Vec<u8>> {
     let bytes = base64::engine::general_purpose::STANDARD.decode(b64).ok()?;
-    let img = image::load_from_memory_with_format(&bytes, image::ImageFormat::Jpeg).ok()?.to_rgba8();
+    let format = if transparent { image::ImageFormat::Png } else { image::ImageFormat::Jpeg };
+    let img = image::load_from_memory_with_format(&bytes, format).ok()?.to_rgba8();
     if img.width() == w && img.height() == h {
         return Some(img.into_raw());
     }
-    let mut canvas = vec![255u8; (w * h * 4) as usize];
+    let mut canvas = vec![if transparent { 0u8 } else { 255u8 }; (w * h * 4) as usize];
     let (iw, ih) = (img.width().min(w), img.height().min(h));
     let (ox, oy) = ((w - iw) / 2, (h - ih) / 2);
     for y in 0..ih {

@@ -68,6 +68,8 @@ pub(super) struct Live {
     pub(super) score_undo: Vec<ScoreSnap>,
     /// page shown by the remote QR: 0 remote, 1 scorekeeper, 2 OBS overlay, 3 tablet drawing
     qr_page: u8,
+    /// layers of the title designs built on files (alpha video, HTML template)
+    pub(super) titles: super::titles::Titles,
 }
 
 impl Default for Live {
@@ -97,6 +99,7 @@ impl Default for Live {
             group_filter: None,
             score_undo: Vec::new(),
             qr_page: 0,
+            titles: Default::default(),
         }
     }
 }
@@ -211,7 +214,7 @@ fn file_row(ui: &mut egui::Ui, hint: &str, path: &mut String) {
 }
 
 /// font, size, colours, background, position of an element
-fn style_editor(ui: &mut egui::Ui, id: &str, st: &mut Style, positioned: bool) {
+pub(super) fn style_editor(ui: &mut egui::Ui, id: &str, st: &mut Style, positioned: bool) {
     egui::CollapsingHeader::new(RichText::new("🎨 Kiểu: font, cỡ, màu, vị trí").color(ACCENT.gamma_multiply(1.3))).id_salt(("style", id)).show(ui, |ui| {
         ui.horizontal(|ui| {
             ui.label(RichText::new("Font").small().color(MUTED));
@@ -269,7 +272,7 @@ fn rgb(c: [u8; 3]) -> Color32 {
     Color32::from_rgb(c[0], c[1], c[2])
 }
 
-fn color_button(ui: &mut egui::Ui, c: &mut [u8; 3]) {
+pub(super) fn color_button(ui: &mut egui::Ui, c: &mut [u8; 3]) {
     let mut f = [c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0];
     if ui.color_edit_button_rgb(&mut f).changed() {
         *c = [(f[0] * 255.0) as u8, (f[1] * 255.0) as u8, (f[2] * 255.0) as u8];
@@ -277,7 +280,7 @@ fn color_button(ui: &mut egui::Ui, c: &mut [u8; 3]) {
 }
 
 /// one overlay card with an on/off switch in its title
-fn card(ui: &mut egui::Ui, title: &str, on: Option<&mut bool>, body: impl FnOnce(&mut egui::Ui)) {
+pub(super) fn card(ui: &mut egui::Ui, title: &str, on: Option<&mut bool>, body: impl FnOnce(&mut egui::Ui)) {
     let active = on.as_ref().is_some_and(|b| **b);
     egui::Frame::new().fill(PANEL2).stroke(Stroke::new(1.0_f32, if active { ACCENT } else { BORDER })).corner_radius(8).inner_margin(10).show(ui, |ui| {
         ui.set_width(262.0);
@@ -307,6 +310,7 @@ impl App {
             self.shared.sources.lock().unwrap().insert(OVERLAY_ID, r.source.clone());
             self.live.overlay = Some(r);
         }
+        self.sync_titles(w, h);
 
         // laser trail fades out
         let now = now_secs();
@@ -389,7 +393,10 @@ impl App {
 
     /// layers laid over the program, presenter zoom
     pub(super) fn live_plan(&self) -> (Vec<u32>, Option<[f32; 4]>) {
-        let overlays = if self.live.overlay.as_ref().is_some_and(|o| o.visible()) { vec![OVERLAY_ID] } else { vec![] };
+        let mut overlays = self.title_layers();
+        if self.live.overlay.as_ref().is_some_and(|o| o.visible()) {
+            overlays.push(OVERLAY_ID);
+        }
         let zoom = self.live.zoom.map(|[x, y, s]| [x, y, x + 1.0 / s, y + 1.0 / s]);
         (overlays, zoom)
     }
@@ -575,6 +582,12 @@ impl App {
                 }
                 if let Some(t) = c.get("title") {
                     o.lower.title = t.to_string();
+                }
+                if let Some(d) = c.get("design").and_then(overlay::TitleDesign::from_id) {
+                    // a file design needs its file: keep the current look otherwise
+                    if !d.uses_media() || !o.lower.media.trim().is_empty() {
+                        o.lower.design = d;
+                    }
                 }
                 o.lower.enabled = c.get("on") != Some("0");
             }
@@ -1467,24 +1480,6 @@ impl App {
             Some("reset") => self.live.match_clock.reset(),
             _ => {}
         }
-    }
-
-    fn card_lower(&mut self, ui: &mut egui::Ui) {
-        let l = &mut self.state.overlays.lower;
-        let mut on = l.enabled;
-        card(ui, "👤 Tên khách (lower third)", Some(&mut on), |ui| {
-            ui.add(egui::TextEdit::singleline(&mut l.name).hint_text("Họ tên").desired_width(f32::INFINITY));
-            ui.add(egui::TextEdit::singleline(&mut l.title).hint_text("Chức danh / đơn vị").desired_width(f32::INFINITY));
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Dòng chức danh").small().color(MUTED));
-                color_button(ui, &mut l.title_bg);
-                ui.label(RichText::new("nền").small().color(MUTED));
-                color_button(ui, &mut l.title_text);
-                ui.label(RichText::new("chữ").small().color(MUTED));
-            });
-            style_editor(ui, "lower", &mut l.style, true);
-        });
-        l.enabled = on;
     }
 
     fn card_timer(&mut self, ui: &mut egui::Ui) {

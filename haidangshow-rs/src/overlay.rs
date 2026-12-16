@@ -16,10 +16,16 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
+mod titles;
+pub use titles::{preview as title_preview, TitleDesign};
+
 use tiny_skia::{BlendMode, Color, FillRule, GradientStop, LineCap, LineJoin, Paint, Path, PathBuilder, Pixmap, PixmapPaint, Point, RadialGradient, Rect, SpreadMode, Stroke, Transform};
 
 /// id of the overlay picture among the compositor's sources (never an input id)
 pub const OVERLAY_ID: u32 = u32::MAX - 1;
+
+/// seconds the lower third takes to slide out
+const LEAVE_SECS: f64 = 0.35;
 
 // ------------------------------------------------------------------ settings (saved)
 
@@ -370,11 +376,61 @@ pub struct LowerThird {
     pub title_bg: [u8; 3],
     pub title_text: [u8; 3],
     pub style: Style,
+    /// the look: a built-in design, or the user's PNG frame / alpha video / HTML template
+    pub design: TitleDesign,
+    /// short tag some designs show ("TRỰC TIẾP", "TIN NÓNG"); empty = the design's own
+    pub tag: String,
+    /// file for the PNG frame, the alpha video or the HTML template
+    pub media: String,
+    /// PNG frame width, % of the picture width
+    pub media_size: f32,
+    /// where the text starts on the PNG frame, % of the frame (x, y)
+    pub frame_text: [f32; 2],
+    /// where the text sits over the alpha video, % of the picture (x, y)
+    pub video_text: [f32; 2],
+    /// extra space between name and title on media designs (points at 1080p)
+    pub line_gap: f32,
+    /// seconds the alpha video plays before the text appears
+    pub text_delay: f32,
+    /// play the alpha video in a loop (else once, then hold its last picture)
+    pub media_loop: bool,
+    /// extra fields an HTML template asks for (f2, f3… or its own names): key, value
+    pub fields: Vec<(String, String)>,
 }
 
 impl Default for LowerThird {
     fn default() -> Self {
-        Self { enabled: false, name: "Nguyễn Văn A".into(), title: "Giám đốc chi nhánh".into(), title_bg: WHITE3, title_text: [0x0b, 0x1f, 0x3a], style: Style { radius: 0.0, ..Style::at(Corner::BottomLeft) } }
+        Self {
+            enabled: false,
+            name: "Nguyễn Văn A".into(),
+            title: "Giám đốc chi nhánh".into(),
+            title_bg: WHITE3,
+            title_text: [0x0b, 0x1f, 0x3a],
+            style: Style { radius: 0.0, ..Style::at(Corner::BottomLeft) },
+            design: TitleDesign::Classic,
+            tag: String::new(),
+            media: String::new(),
+            media_size: 45.0,
+            frame_text: [24.0, 22.0],
+            video_text: [9.0, 76.0],
+            line_gap: 0.0,
+            text_delay: 0.8,
+            media_loop: false,
+            fields: Vec::new(),
+        }
+    }
+}
+
+impl LowerThird {
+    /// colour of the title line when it is written straight on a frame / video
+    fn title_text_on_media(&self) -> [u8; 3] {
+        self.style.text
+    }
+
+    /// seconds the entry animation lasts (the alpha video plays a while before the text)
+    pub fn entry_secs(&self) -> f64 {
+        let base = if self.design == TitleDesign::Classic { 0.45 } else { 0.75 };
+        base + if self.design == TitleDesign::Video { self.text_delay.clamp(0.0, 10.0) as f64 } else { 0.0 }
     }
 }
 
@@ -926,7 +982,7 @@ fn run(pusher: FramePusher, w: u32, h: u32, fps: u32, scene: SceneSlot, visible:
         let changed = last_key.as_ref() != Some(&key);
         if changed {
             last_key = Some(key);
-            if s.visible() {
+            if s.visible() || painter.leaving(now) {
                 let rgba = painter.render(&s, now, clock);
                 last_rgba = tap.wanted().then(|| Arc::new(rgba.clone()));
                 pusher.push_rgba_premul(rgba);
@@ -1057,13 +1113,17 @@ struct Painter {
     images: HashMap<(String, u32, u32), Option<Pixmap>>,
     /// when each element appeared (for slide/fade-in)
     shown: HashMap<&'static str, f64>,
+    /// when the lower third was switched off (it slides out)
+    gone: Option<f64>,
+    /// how long the lower third's entry lasts
+    lower_span: f64,
     /// the static layer last drawn
     cache: Option<(StaticKey, Vec<u8>)>,
 }
 
 impl Painter {
     fn new(w: u32, h: u32) -> Self {
-        Self { w, h, fonts: HashMap::new(), images: HashMap::new(), shown: HashMap::new(), cache: None }
+        Self { w, h, fonts: HashMap::new(), images: HashMap::new(), shown: HashMap::new(), gone: None, lower_span: 0.45, cache: None }
     }
 
     fn s(&self) -> f32 {
@@ -1120,6 +1180,15 @@ impl Painter {
     /// true while something moves (ticker, laser trail, entry animations)
     fn animating(&mut self, s: &Scene, now: f64) -> bool {
         let o = &s.overlays;
+        if o.lower.enabled {
+            self.gone = None;
+        } else if self.shown.contains_key("lower") {
+            self.gone = Some(now);
+        }
+        if self.gone.is_some_and(|t| now - t > 1.0) {
+            self.gone = None;
+        }
+        self.lower_span = o.lower.entry_secs();
         for (name, on) in [("lower", o.lower.enabled), ("score", o.score.enabled), ("info", o.info.enabled), ("timer", o.timer.enabled), ("ticker", o.ticker.enabled), ("logo", o.logo.enabled)] {
             if on {
                 self.shown.entry(name).or_insert(now);
@@ -1131,7 +1200,28 @@ impl Painter {
     }
 
     fn entering(&self, now: f64) -> bool {
-        self.shown.values().any(|t| now - t < 0.6)
+        self.shown.iter().any(|(n, t)| now - t < if *n == "lower" { self.lower_span + 0.15 } else { 0.6 }) || self.leaving(now)
+    }
+
+    /// the lower third is still sliding out
+    fn leaving(&self, now: f64) -> bool {
+        self.gone.is_some_and(|t| now - t < LEAVE_SECS + 0.05)
+    }
+
+    /// 0..1 progress of the lower third: in after `delay`, out when switched off
+    fn lower_k(&self, l: &LowerThird, now: f64) -> f32 {
+        if !l.enabled {
+            let t = self.gone.map(|t| ((now - t) / LEAVE_SECS).clamp(0.0, 1.0)).unwrap_or(1.0) as f32;
+            return 1.0 - t * t;
+        }
+        let delay = if l.design == TitleDesign::Video { l.text_delay.clamp(0.0, 10.0) as f64 } else { 0.0 };
+        let span = l.entry_secs() - delay;
+        let t = self.shown.get("lower").map(|t| ((now - t - delay) / span).clamp(0.0, 1.0)).unwrap_or(1.0) as f32;
+        if l.design == TitleDesign::Classic {
+            1.0 - (1.0 - t).powi(3)
+        } else {
+            t
+        }
     }
 
     /// 0..1 entry progress of an element (eased)
@@ -1323,8 +1413,13 @@ impl Painter {
         if o.timer.enabled {
             self.draw_timer(pm, scene, now, margin, res);
         }
-        if o.lower.enabled {
-            self.draw_lower(pm, o, now, margin, res);
+        if o.lower.enabled || self.leaving(now) {
+            let k = self.lower_k(&o.lower, now);
+            if o.lower.design == TitleDesign::Classic {
+                self.draw_lower(pm, &o.lower, k, margin, res);
+            } else {
+                self.draw_title(pm, &o.lower, k, margin, res);
+            }
         }
     }
 
@@ -1763,8 +1858,10 @@ impl Painter {
         }
     }
 
-    fn draw_lower(&mut self, pm: &mut Pixmap, o: &Overlays, now: f64, margin: f32, res: Reserve) {
-        let l = &o.lower;
+    fn draw_lower(&mut self, pm: &mut Pixmap, l: &LowerThird, k: f32, margin: f32, res: Reserve) {
+        if k <= 0.002 {
+            return;
+        }
         let st = &l.style;
         let f = self.fonts(&st.font);
         let s = self.s() * st.scale.clamp(0.4, 3.0);
@@ -1776,7 +1873,6 @@ impl Painter {
         let title_h = if tw > 0.0 { title_px * 1.6 } else { 0.0 };
         let bar = 12.0 * s;
         let total_w = bar + nw.max(tw);
-        let k = self.enter("lower", now);
         let (x, y) = self.place(st, total_w, name_h + title_h, margin + 10.0 * self.s(), Reserve { top: res.top, bottom: res.bottom + margin * 0.3 });
         // the bars grow out of the accent bar
         let grow = k;

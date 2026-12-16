@@ -116,12 +116,36 @@ Thêm: **Bảng đen / Bảng trắng** che Program để giảng bài, ⟲ hoà
 | Thẻ | Có gì |
 |---|---|
 | 🏆 Tỷ số | **Chọn môn** (xem bảng dưới), **tên giải**, tên + màu 2 đội, **logo 2 đội + logo giải**, ↺ Hoàn tác, đổi bên; **đồng hồ trận** (bóng đá / bóng rổ: đếm lên/đếm ngược, bù giờ "+3"); 2 kiểu bảng: **1 thanh** (trên giữa) hoặc **2 dòng** (góc màn hình, hiện **cột từng set**) |
-| 👤 Tên khách | Họ tên + chức danh, trượt vào; màu riêng cho dòng chức danh |
+| 👤 Tên khách / tiêu đề | Họ tên + chức danh, trượt vào **và trượt ra**; **18 mẫu dựng sẵn** (xem ảnh thu nhỏ với chính tên khách) hoặc **mẫu từ file của bạn**: khung PNG, video nền trong suốt, template HTML CasparCG/SPX — xem mục dưới |
 | 🕒 Giờ · Ngày · Âm lịch | Giờ (có/không giây), thứ + ngày dương, **âm lịch Việt Nam** (can chi, tháng nhuận), vị trí, **thời tiết** (Open-Meteo, miễn phí, tự cập nhật 15 phút) |
 | ⏱ Đồng hồ | Đếm ngược (1–30 phút hoặc mm:ss) / bấm giờ; đỏ khi sắp hết, nhấp nháy HẾT GIỜ; "Số thật to" |
 | 📰 Chữ chạy | Nhãn + nội dung, tốc độ, chạy ở **chân** hoặc **đỉnh** màn hình |
 | 🖼 Logo | PNG trong suốt, 9 vị trí + lệch %, cỡ %, độ đậm |
 | 📱 Điều khiển từ xa | Xem mục dưới |
+
+### Mẫu tiêu đề (thẻ 👤 Tên khách / tiêu đề)
+**Mẫu dựng sẵn** (bấm ảnh thu nhỏ để chọn; màu, font, vị trí theo *Kiểu*, mặc định cam–xanh F88):
+
+| Mẫu | Dùng cho |
+|---|---|
+| Cổ điển · Bản tin · Tin nóng · Dải ngang | Bản tin, tin nhanh (Bản tin / Tin nóng có **nhãn** "TRỰC TIẾP", "TIN NÓNG" sửa được) |
+| Thể thao · Nhãn gọn | Bình luận thể thao, MC sân bãi |
+| Doanh nghiệp · Hai tầng lệch · Thẻ trắng · Thanh dọc | Hội nghị, đào tạo, livestream bán hàng |
+| Tối giản · Kính mờ · Bo tròn (có chữ viết tắt tên) · Viền sáng | Talk, podcast, sự kiện trẻ |
+| Talk show · Sang trọng | Phỏng vấn, lễ, gala |
+| Giữa màn · Tiêu đề lớn | Tên chương trình / chủ đề giữa màn hình |
+
+**Mẫu từ file của bạn** (lấy từ các kho có sẵn):
+
+| Loại | File | Cách chạy |
+|---|---|---|
+| 🖼 Khung PNG | PNG nền trong suốt (Canva, Freepik, Envato…) | Khung đặt theo *Kiểu → vị trí*; chỉnh **rộng khung %**, chỗ bắt đầu chữ (% của khung), giãn dòng |
+| 🎞 Video trong suốt | **ProRes 4444 .mov**, **WebM VP9/VP8 có alpha**, QuickTime Animation | Bật = video phát từ đầu, chữ hiện sau *N* giây tại vị trí % chọn; phát 1 lần (giữ khung cuối) hoặc lặp. Video mp4 H.264 **không có nền trong suốt** — app sẽ báo |
+| 🌐 Template HTML | Template **CasparCG / SPX** (`.html`, giữ nguyên thư mục) | Chạy trong Chrome/Edge ẩn, nền trong suốt. Bật = `play()`, đổi chữ = `update()`, tắt = `stop()` (chờ 1,5 s cho hiệu ứng ra), nút **Bước tiếp** = `next()`. Họ tên → `f0`, chức danh → `f1`; các ô khác (`f2`…) app đọc từ `SPXGCTemplateDefinition` và cho sửa |
+
+Lưu ý: template HTML cần **Chrome hoặc Edge** trên máy (như nguồn Website). Trang *Lớp phủ OBS* chỉ có phần đồ hoạ vẽ sẵn, không kèm video/HTML. Mỗi template là một kiểu tự viết: nếu template không theo chuẩn `update/play/stop` thì sẽ không nhận chữ (cần thử với từng template).
+
+Điều khiển từ xa: `action=lower&name=...&title=...&design=sport` (mã mẫu: classic, news, minimal, glass, sport, pill, corporate, split, center, band, neon, talk, stack, breaking, elegant, card, chapter, tag; image/video/html khi đã chọn file).
 
 ### Tỷ số theo môn
 Nút **+** (hoặc chạm trên điện thoại) = bên đó **thắng pha bóng**: app tự cộng điểm, tự đóng set/ván, tự chuyển giao bóng (● vàng cạnh tên).
@@ -204,7 +228,7 @@ http://IP:8090/api/cmd?k=MA&action=rules&best_of=5&points=25&last=15   cap=30, s
 http://IP:8090/api/cmd?k=MA&action=foul&team=a                 lỗi đồng đội bóng rổ (delta=-1); red = thẻ đỏ bóng đá
 http://IP:8090/api/cmd?k=MA&action=score_reset                 trận mới
 http://IP:8090/api/cmd?k=MA&action=show&item=score&on=toggle   item: logo|info|timer|score|lower|ticker|all; on: 1|0|toggle
-http://IP:8090/api/cmd?k=MA&action=lower&name=Nguyễn%20Văn%20A&title=Giám%20đốc
+http://IP:8090/api/cmd?k=MA&action=lower&name=Nguyễn%20Văn%20A&title=Giám%20đốc&design=news   design: mẫu tiêu đề (không bắt buộc)
 http://IP:8090/api/cmd?k=MA&action=set&key=ticker.text&value=...  key: lower.name|lower.title|ticker.text|ticker.label|score.team_a|score.team_b|score.period|score.league|score.added|score.a|score.b|info.place|timer.label|timer.duration
 http://IP:8090/api/cmd?k=MA&action=timer&op=toggle             op: start|pause|toggle|reset
 http://IP:8090/api/cmd?k=MA&action=match&op=toggle             đồng hồ trận; op: start|pause|toggle|reset
