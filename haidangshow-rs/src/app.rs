@@ -17,9 +17,12 @@ use crate::window::{self, WindowCapture};
 use crate::state::{input_gain, InputKind, MixerState, TransitionKind, TransitionState, PIP_SLOTS};
 use eframe::egui::{self, Color32, CornerRadius, RichText, Sense, Stroke, StrokeKind};
 
+mod crop;
 mod golive;
 mod live;
 mod mixer;
+mod presenter;
+mod scene;
 mod tiles;
 use live::Live;
 use std::collections::{HashMap, HashSet};
@@ -158,6 +161,8 @@ pub struct App {
     ftb_return: Option<u32>,
     recording: Option<(Recorder, FrameSlot)>,
     golive: golive::GoLive,
+    /// boxes of the scene layout, moving between layouts
+    scene_anim: crate::layout::BoxAnim,
     iso: HashMap<u32, Iso>,
     devices: Devices,
     mics: Vec<String>,
@@ -229,6 +234,7 @@ impl App {
             ftb_return: None,
             recording: None,
             golive: Default::default(),
+            scene_anim: Default::default(),
             iso: HashMap::new(),
             devices: Devices::default(),
             mics: vec![],
@@ -732,16 +738,19 @@ impl App {
     fn push_plan(&mut self) {
         let pips = self.state.pips.iter().flatten().filter(|p| p.enabled).cloned().collect();
         let fx = self.state.inputs.iter().filter(|i| i.fx.is_active()).map(|i| (i.id, i.fx.clone())).collect();
+        let crops = self.state.inputs.iter().filter_map(|i| i.cropped().map(|c| (i.id, c))).collect();
+        let scene_draw = self.scene_plan();
         let mut plan = self.shared.plan.lock().unwrap();
         let record = plan.record.take();
         let ndi = self.ndi_out.as_ref().map(|o| o.slot.clone());
         let stream = self.golive.slot();
         let (overlays, zoom) = self.live_plan();
-        *plan = Plan { program: self.state.program, transition: self.transition, pips, fx, width: self.state.settings.width, height: self.state.settings.height, fps: self.state.settings.fps, record, ndi, stream, overlays, zoom };
+        *plan = Plan { program: self.state.program, transition: self.transition, pips, fx, width: self.state.settings.width, height: self.state.settings.height, fps: self.state.settings.fps, record, ndi, stream, overlays, zoom, scene: scene_draw, crops };
     }
 
     fn update_audio(&mut self) {
-        let pips = self.state.active_pip_inputs();
+        let mut pips = self.state.active_pip_inputs();
+        pips.extend(self.scene_on_air());
         for input in &self.state.inputs {
             if let Some(ch) = self.engine.existing_channel(input.id) {
                 ch.set_gain(input_gain(input, self.state.program, self.transition.as_ref(), &pips));
@@ -827,6 +836,11 @@ impl App {
         if help {
             self.help_open = !self.help_open;
         }
+        if !self.live.tools_open && ctx.input(|i| i.key_pressed(egui::Key::L) && !i.modifiers.command) {
+            let all = crate::layout::SceneKind::ALL;
+            let next = all[(all.iter().position(|k| *k == self.state.scene.kind).unwrap_or(0) + 1) % all.len()];
+            self.set_scene(next);
+        }
         if page != 0 && !(self.live.ink.tool == crate::overlay::Tool::Zoom) {
             self.page_on_air(page);
         }
@@ -852,7 +866,7 @@ impl App {
     // ------------------------------------------------------------------ UI
 
     /// a monitor (title bar + picture); returns the picture's rectangle
-    fn monitor(&self, ui: &mut egui::Ui, title: &str, color: Color32, texture: Option<egui::TextureId>, aspect: f32, label: &str) -> egui::Rect {
+    fn monitor(&self, ui: &mut egui::Ui, title: &str, color: Color32, texture: Option<egui::TextureId>, (aspect, uv): (f32, egui::Rect), label: &str) -> egui::Rect {
         let w = ui.available_width();
         let h = w * 9.0 / 16.0;
         let (rect, _) = ui.allocate_exact_size(egui::vec2(w, h + 22.0), Sense::hover());
@@ -865,7 +879,7 @@ impl App {
         painter.rect_filled(screen, 0.0, Color32::BLACK);
         let pic = fit(screen, aspect);
         if let Some(tex) = texture {
-            painter.image(tex, pic, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+            painter.image(tex, pic, uv, Color32::WHITE);
         }
         painter.rect_stroke(screen, 0.0, Stroke::new(2.0_f32, color), StrokeKind::Inside);
         pic
@@ -1142,6 +1156,40 @@ impl App {
                 }
             });
         }
+        ui.add_space(10.0);
+        self.meeting_help(ui);
+    }
+
+    /// people from a Zoom / Teams / Meet meeting: per-person NDI, or the meeting window cropped
+    fn meeting_help(&mut self, ui: &mut egui::Ui) {
+        egui::Frame::new().fill(PANEL2).stroke(Stroke::new(1.0_f32, BORDER)).corner_radius(8).inner_margin(10).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new("🎥 Đưa người từ phòng họp Zoom / Teams / Google Meet lên khung hình").strong());
+            ui.label(RichText::new("App không đăng nhập vào Zoom thay bạn; máy này vẫn mở Zoom như bình thường, rồi lấy hình theo 1 trong 2 cách:").small().color(MUTED));
+            ui.add_space(4.0);
+            ui.horizontal_top(|ui| {
+                let col = (ui.available_width() - 12.0) / 2.0;
+                ui.vertical(|ui| {
+                    ui.set_width(col);
+                    ui.label(RichText::new("① Mỗi người một nguồn NDI (đẹp nhất)").strong().color(PVW));
+                    ui.label(RichText::new("Zoom Rooms: quản trị viên bật \"Allow NDI\" trong Zoom web portal (Room Management → Zoom Rooms → Account Settings → Meeting); phòng Zoom Room phải là host. Teams: quản trị viên bật NDI trong chính sách cuộc họp. Mỗi người thành một nguồn NDI riêng, có tiếng.").small().color(MUTED));
+                    ui.label(RichText::new("Cần kiểm tra: tài khoản Zoom thường (không phải Zoom Rooms) có thể không có NDI — khi đó dùng cách ②.").small().color(WARN));
+                    if ui.button("📡 Chọn nguồn NDI…").clicked() {
+                        self.open_add(AddTab::NdiScreen);
+                    }
+                });
+                ui.vertical(|ui| {
+                    ui.set_width(col);
+                    ui.label(RichText::new("② Quay cửa sổ cuộc họp + cắt từng người").strong().color(PVW));
+                    ui.label(RichText::new("Để Zoom ở chế độ Gallery, ẩn khung tự xem. Thêm cửa sổ Zoom làm nguồn → chuột phải ô nguồn → ✂ Cắt khung, chọn ô người (lưới 2×2, 3×3…). Cần thêm người: ➕ Nhân bản rồi cắt ô khác.").small().color(MUTED));
+                    if ui.button("🖵 Chọn cửa sổ Zoom…").clicked() {
+                        self.open_add(AddTab::NdiScreen);
+                    }
+                });
+            });
+            ui.add_space(4.0);
+            ui.label(RichText::new("Sau đó vào 🔲 PiP / Bố cục → tick các người này → chọn Cột khách hoặc Lưới khách để lên khung chuyên nghiệp (có tên dưới mỗi người).").small().color(MUTED));
+        });
     }
 
     fn guest_card(&mut self, ui: &mut egui::Ui, input: &crate::state::Input, w: f32) {
@@ -1436,6 +1484,7 @@ impl App {
                 self.dock = Dock::Fx;
                 ui.close_menu();
             }
+            self.crop_menu(ui, id);
             ui.menu_button("🔲  Hình trong hình (PiP)", |ui| {
                 for slot in 0..PIP_SLOTS {
                     let on = self.state.pips[slot].as_ref().is_some_and(|p| p.input_id == id && p.enabled);
@@ -1545,6 +1594,8 @@ impl App {
                 ui.label(RichText::new("REC ghi Program + tiếng tổng (Master). ISO ghi riêng từng camera kèm micro đã ghép (🎤 ở dải âm thanh). File luôn dài đúng thời gian bấm ghi.").small().color(MUTED));
             }
             Dock::Pip => {
+                self.scene_panel(ui);
+                ui.separator();
                 for slot in 0..PIP_SLOTS {
                     let names: Vec<(u32, String)> = self.state.inputs.iter().filter(|i| i.kind.has_picture()).map(|i| (i.id, i.name.clone())).collect();
                     ui.horizontal(|ui| {
@@ -1858,7 +1909,7 @@ impl App {
                 (Dock::Overlay, "✨ Lớp phủ", "Logo, giờ, lịch âm, thời tiết, tỷ số, tên khách, chữ chạy, đồng hồ, điều khiển từ xa"),
                 (Dock::Live, "📡 Livestream", "Phát lên YouTube, Facebook, TikTok, RTMP và gửi vào OBS"),
                 (Dock::Record, "⏺ Ghi hình", "Thư mục lưu, bitrate"),
-                (Dock::Pip, "🔲 PiP / Layout", "Hình trong hình: vị trí, cỡ, viền"),
+                (Dock::Pip, "🔲 PiP / Bố cục", "Chia đôi diễn giả | slide, cột khách, lưới khách; hình trong hình"),
                 (Dock::Fx, "🎨 FX / Key", "Tách nền xanh, chỉnh màu, LUT"),
                 (Dock::Settings, "⚙ Cài đặt", "Độ phân giải, xuất màn hình chiếu, NDI, cỡ chữ"),
             ] {
@@ -1911,6 +1962,7 @@ impl App {
                     self.ink_echo(&ui.painter_at(pic), pic);
                 }
             });
+            self.presenter_bar(ctx);
             if ctx.input(|i| i.key_pressed(egui::Key::F) || (!inking && i.pointer.button_double_clicked(egui::PointerButton::Primary))) {
                 let full = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!full));
@@ -1927,6 +1979,8 @@ impl App {
         }
     }
 }
+
+const FULL_UV: egui::Rect = egui::Rect { min: egui::pos2(0.0, 0.0), max: egui::pos2(1.0, 1.0) };
 
 fn fit(area: egui::Rect, aspect: f32) -> egui::Rect {
     let w = area.width().min(area.height() * aspect);
@@ -2007,11 +2061,11 @@ impl eframe::App for App {
             ui.horizontal_top(|ui| {
                 let pvw = self.state.preview;
                 let pvw_name = pvw.and_then(|id| self.state.input(id)).map(|i| i.name.clone()).unwrap_or_default();
-                let pvw_aspect = pvw.and_then(|id| self.source_size(id)).map(|(w, h)| w as f32 / h.max(1) as f32).unwrap_or(16.0 / 9.0);
+                let (pvw_aspect, pvw_uv) = pvw.map(|id| self.picture_view(id)).unwrap_or((16.0 / 9.0, FULL_UV));
                 let pvw_tex = pvw.and_then(|id| self.textures.get(&id)).map(|(t, _)| *t);
                 ui.vertical(|ui| {
                     ui.set_width(mon);
-                    self.monitor(ui, "PREVIEW", PVW, pvw_tex, pvw_aspect, &pvw_name);
+                    self.monitor(ui, "PREVIEW", PVW, pvw_tex, (pvw_aspect, pvw_uv), &pvw_name);
                 });
                 ui.allocate_ui_with_layout(egui::vec2(col, mon * 9.0 / 16.0 + 64.0), egui::Layout::top_down(egui::Align::Center), |ui| {
                     ui.set_width(col);
@@ -2024,7 +2078,7 @@ impl eframe::App for App {
                 ui.vertical(|ui| {
                     ui.set_width(mon);
                     let title = if self.live.locked { "PROGRAM  🔒" } else { "PROGRAM" };
-                    let pic = self.monitor(ui, title, PGM, pgm_tex, aspect, &pgm_name);
+                    let pic = self.monitor(ui, title, PGM, pgm_tex, (aspect, FULL_UV), &pgm_name);
                     if self.live.ink.tool != crate::overlay::Tool::Off {
                         let resp = ui.interact(pic, egui::Id::new("program-ink"), Sense::click_and_drag());
                         self.ink_input(ui, &resp, pic);

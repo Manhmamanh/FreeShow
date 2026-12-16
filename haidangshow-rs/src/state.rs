@@ -125,6 +125,15 @@ pub struct Input {
     /// document: go to the next page every N seconds while on air (0 = off)
     #[serde(default)]
     pub auto_advance_s: u32,
+    /// part of the picture used (0..1: x0, y0, x1, y1), e.g. one person of a Zoom gallery
+    #[serde(default = "full_crop")]
+    pub crop: [f32; 4],
+}
+
+pub const FULL_CROP: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+
+fn full_crop() -> [f32; 4] {
+    FULL_CROP
 }
 
 impl Input {
@@ -142,7 +151,15 @@ impl Input {
             loop_video: true,
             page: 0,
             auto_advance_s: 0,
+            crop: FULL_CROP,
         }
+    }
+    /// the crop, when it is not the whole picture (kept valid: at least 2 % each way)
+    pub fn cropped(&self) -> Option<[f32; 4]> {
+        let c = self.crop;
+        let c = [c[0].clamp(0.0, 0.98), c[1].clamp(0.0, 0.98), c[2].clamp(0.02, 1.0), c[3].clamp(0.02, 1.0)];
+        let c = [c[0], c[1], c[2].max(c[0] + 0.02), c[3].max(c[1] + 0.02)];
+        (c.iter().zip(FULL_CROP).any(|(a, b)| (a - b).abs() > 1e-4)).then_some(c)
     }
     pub fn has_sound(&self) -> bool {
         matches!(self.kind, InputKind::Video | InputKind::Microphone | InputKind::AudioFile | InputKind::Guest | InputKind::Ndi) || self.linked_mic.is_some()
@@ -234,6 +251,8 @@ pub struct Settings {
     pub remote_key: String,
     /// livestream destinations (keys stay on this machine)
     pub stream: crate::stream::StreamSettings,
+    /// presenter bar on the projector screen (shows when the pointer nears the bottom edge)
+    pub presenter_bar: bool,
 }
 
 impl Default for Settings {
@@ -255,6 +274,7 @@ impl Default for Settings {
             remote_port: 8090,
             remote_key: String::new(),
             stream: Default::default(),
+            presenter_bar: true,
         }
     }
 }
@@ -273,11 +293,39 @@ pub struct MixerState {
     /// program graphics: logo, clock, score, lower third, ticker…
     #[serde(default)]
     pub overlays: crate::overlay::Overlays,
+    /// scene layout: split screen presenter / content, guest grid…
+    #[serde(default)]
+    pub scene: SceneSettings,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SceneSettings {
+    pub kind: crate::layout::SceneKind,
+    /// cameras / guests in the layout, in order
+    pub people: Vec<u32>,
+    /// people on the left of the content
+    pub people_left: bool,
+    pub background: [u8; 3],
+    /// px at 1080p
+    pub border: f32,
+    pub radius: f32,
+    pub border_color: [u8; 3],
+    /// name plate on each person
+    pub names: bool,
+    /// length of the move between layouts, seconds
+    pub duration: f32,
+}
+
+impl Default for SceneSettings {
+    fn default() -> Self {
+        Self { kind: Default::default(), people: vec![], people_left: false, background: [0x00, 0x3a, 0x70], border: 0.0, radius: 18.0, border_color: [0xff, 0xff, 0xff], names: true, duration: 0.6 }
+    }
 }
 
 impl Default for MixerState {
     fn default() -> Self {
-        Self { inputs: vec![], preview: None, program: None, transition: TransitionKind::Fade, transition_ms: 800, pips: Default::default(), master_volume: 1.0, settings: Settings::default(), next_id: 1, overlays: Default::default() }
+        Self { inputs: vec![], preview: None, program: None, transition: TransitionKind::Fade, transition_ms: 800, pips: Default::default(), master_volume: 1.0, settings: Settings::default(), next_id: 1, overlays: Default::default(), scene: Default::default() }
     }
 }
 

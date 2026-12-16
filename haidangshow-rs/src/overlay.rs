@@ -561,10 +561,19 @@ pub enum Tool {
     Highlighter,
     Chalk,
     Eraser,
+    /// ring around something (drag a box)
+    Circle,
+    /// straight line, e.g. under a figure
+    Underline,
+    Arrow,
+    /// frame around a part of a chart
+    Rect,
+    /// text callout placed with a click
+    Text,
 }
 
 impl Tool {
-    pub const ALL: [Tool; 8] = [Tool::Pointer, Tool::Laser, Tool::Spotlight, Tool::Zoom, Tool::Pen, Tool::Highlighter, Tool::Chalk, Tool::Eraser];
+    pub const ALL: [Tool; 13] = [Tool::Pointer, Tool::Laser, Tool::Spotlight, Tool::Zoom, Tool::Pen, Tool::Highlighter, Tool::Chalk, Tool::Circle, Tool::Underline, Tool::Arrow, Tool::Rect, Tool::Text, Tool::Eraser];
     pub fn label(self) -> &'static str {
         match self {
             Tool::Off => "Tắt",
@@ -576,6 +585,11 @@ impl Tool {
             Tool::Highlighter => "Dạ quang",
             Tool::Chalk => "Phấn",
             Tool::Eraser => "Tẩy",
+            Tool::Circle => "Khoanh",
+            Tool::Underline => "Gạch chân",
+            Tool::Arrow => "Mũi tên",
+            Tool::Rect => "Khung",
+            Tool::Text => "Chú thích",
         }
     }
     pub fn icon(self) -> &'static str {
@@ -589,6 +603,11 @@ impl Tool {
             Tool::Highlighter => "🖊",
             Tool::Chalk => "✒",
             Tool::Eraser => "⌫",
+            Tool::Circle => "○",
+            Tool::Underline => "➖",
+            Tool::Arrow => "➡",
+            Tool::Rect => "⬜",
+            Tool::Text => "💬",
         }
     }
     pub fn hint(self) -> &'static str {
@@ -602,10 +621,46 @@ impl Tool {
             Tool::Highlighter => "Tô dạ quang trong suốt (H)",
             Tool::Chalk => "Vẽ nét phấn (K) — bật Bảng đen để giảng bài",
             Tool::Eraser => "Xoá nét vẽ chạm vào (E)",
+            Tool::Circle => "Kéo chuột để khoanh tròn một vùng trên biểu đồ / slide (O)",
+            Tool::Underline => "Kéo để gạch chân thẳng; giữ Shift để nằm ngang tuyệt đối (U)",
+            Tool::Arrow => "Kéo từ chỗ ghi chú tới điểm cần chỉ (A)",
+            Tool::Rect => "Kéo để đóng khung một vùng (R)",
+            Tool::Text => "Gõ nội dung ở ô Chú thích rồi bấm lên slide để đặt (T)",
         }
     }
     pub fn draws(self) -> bool {
         matches!(self, Tool::Pen | Tool::Highlighter | Tool::Chalk)
+    }
+    /// two points: where the drag started and where it is now
+    pub fn shape(self) -> bool {
+        matches!(self, Tool::Circle | Tool::Underline | Tool::Arrow | Tool::Rect)
+    }
+    pub fn id(self) -> &'static str {
+        match self {
+            Tool::Off => "off",
+            Tool::Pointer => "pointer",
+            Tool::Laser => "laser",
+            Tool::Spotlight => "spotlight",
+            Tool::Zoom => "zoom",
+            Tool::Pen => "pen",
+            Tool::Highlighter => "highlighter",
+            Tool::Chalk => "chalk",
+            Tool::Eraser => "eraser",
+            Tool::Circle => "circle",
+            Tool::Underline => "underline",
+            Tool::Arrow => "arrow",
+            Tool::Rect => "rect",
+            Tool::Text => "text",
+        }
+    }
+    pub fn from_id(s: &str) -> Option<Self> {
+        match s {
+            "none" => Some(Tool::Off),
+            "line" => Some(Tool::Underline),
+            "box" => Some(Tool::Rect),
+            "ellipse" => Some(Tool::Circle),
+            _ => [Tool::Off].into_iter().chain(Tool::ALL).find(|t| t.id() == s),
+        }
     }
     /// the cursor itself is drawn on the program
     pub fn shows_cursor(self) -> bool {
@@ -621,14 +676,44 @@ pub enum Board {
     White,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Default)]
 pub struct InkStroke {
     pub tool: Tool,
     pub color: [u8; 3],
     /// px at 1080p
     pub width: f32,
-    /// 0..1 of the program picture
+    /// 0..1 of the program picture (shapes: start and end of the drag; text: its spot)
     pub points: Vec<[f32; 2]>,
+    /// callout text (Tool::Text)
+    pub text: String,
+}
+
+impl InkStroke {
+    pub fn new(tool: Tool, color: [u8; 3], width: f32, points: Vec<[f32; 2]>) -> Self {
+        Self { tool, color, width, points, text: String::new() }
+    }
+
+    /// points along what is drawn (for the eraser)
+    pub fn outline(&self) -> Vec<[f32; 2]> {
+        let (Some(a), Some(b)) = (self.points.first().copied(), self.points.last().copied()) else { return vec![] };
+        let lerp = |p: [f32; 2], q: [f32; 2], k: f32| [p[0] + (q[0] - p[0]) * k, p[1] + (q[1] - p[1]) * k];
+        match self.tool {
+            Tool::Underline | Tool::Arrow => (0..=24).map(|i| lerp(a, b, i as f32 / 24.0)).collect(),
+            Tool::Rect => {
+                let c = [[a[0], a[1]], [b[0], a[1]], [b[0], b[1]], [a[0], b[1]], [a[0], a[1]]];
+                c.windows(2).flat_map(|w| (0..12).map(move |i| lerp(w[0], w[1], i as f32 / 12.0))).collect()
+            }
+            Tool::Circle => {
+                let (cx, cy, rx, ry) = ((a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0, (b[0] - a[0]).abs() / 2.0, (b[1] - a[1]).abs() / 2.0);
+                (0..48).map(|i| {
+                    let t = i as f32 / 48.0 * std::f32::consts::TAU;
+                    [cx + rx * t.cos(), cy + ry * t.sin()]
+                })
+                .collect()
+            }
+            _ => self.points.clone(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -655,7 +740,11 @@ impl Ink {
     }
     /// remove the strokes passing within `r` (fraction of height) of `p`
     pub fn erase_at(&mut self, p: [f32; 2], r: f32, aspect: f32) {
-        self.strokes.retain(|s| !s.points.iter().any(|q| ((q[0] - p[0]) * aspect).hypot(q[1] - p[1]) < r));
+        self.strokes.retain(|s| {
+            // a callout goes when the click lands on it
+            let r = if s.tool == Tool::Text { r * 2.5 } else { r };
+            !s.outline().iter().any(|q| ((q[0] - p[0]) * aspect).hypot(q[1] - p[1]) < r)
+        });
     }
 }
 
@@ -666,11 +755,13 @@ pub struct Scene {
     pub match_clock: TimerRun,
     pub weather: Option<Weather>,
     pub ink: Ink,
+    /// name plates of the people in a scene layout: name, box (0..1)
+    pub tags: Vec<(String, [f32; 4])>,
 }
 
 impl Scene {
     pub fn visible(&self) -> bool {
-        self.overlays.any() || self.ink.visible()
+        self.overlays.any() || self.ink.visible() || !self.tags.is_empty()
     }
 }
 
@@ -952,6 +1043,7 @@ struct Reserve {
 #[derive(Clone, PartialEq)]
 struct StaticKey {
     overlays: Overlays,
+    tags: Vec<(String, [f32; 4])>,
     board: Board,
     tick: String,
     weather: Option<Weather>,
@@ -1174,7 +1266,7 @@ impl Painter {
         let mut still = o.clone();
         still.ticker.text.clear();
         still.ticker.speed = 0.0;
-        let key = StaticKey { overlays: still, board: scene.ink.board, tick: tick_text(scene, now, clock), weather: scene.weather.clone() };
+        let key = StaticKey { overlays: still, tags: scene.tags.clone(), board: scene.ink.board, tick: tick_text(scene, now, clock), weather: scene.weather.clone() };
         let entering = self.entering(now);
         match &self.cache {
             Some((k, data)) if !entering && *k == key => pm.data_mut().copy_from_slice(data),
@@ -1186,7 +1278,7 @@ impl Painter {
         if o.ticker.enabled {
             self.draw_ticker(&mut pm, o, now, ticker_h);
         }
-        self.draw_ink(&mut pm, &scene.ink, now);
+        self.draw_ink(&mut pm, &scene.ink, now, &scene.overlays.lower.style.font);
         // premultiplied: the GPU un-premultiplies (PixelFormat::RgbaPremul)
         pm.take()
     }
@@ -1215,6 +1307,7 @@ impl Painter {
             }
             Board::White => pm.fill(Color::from_rgba8(0xf7, 0xf7, 0xf2, 255)),
         }
+        self.draw_tags(pm, scene);
         if o.logo.enabled && !o.logo.path.is_empty() {
             self.draw_logo(pm, o, margin, res);
         }
@@ -1318,6 +1411,33 @@ impl Painter {
             }
             Self::label(pm, st, f.get(*b), *px, tx, ty, t, *col, (0.0, f32::MAX));
             ty += px * 1.22 + gap;
+        }
+    }
+
+    /// name plates in the corner of each person's box (scene layouts), in the lower third's colours
+    fn draw_tags(&mut self, pm: &mut Pixmap, scene: &Scene) {
+        if scene.tags.is_empty() {
+            return;
+        }
+        let st = scene.overlays.lower.style.clone();
+        let f = self.fonts(&st.font);
+        let (pw, ph) = (self.w as f32, self.h as f32);
+        for (name, r) in &scene.tags {
+            let name = name.trim();
+            if name.is_empty() {
+                continue;
+            }
+            let (bw, bh) = ((r[2] - r[0]) * pw, (r[3] - r[1]) * ph);
+            // size follows the box: readable in a grid of 6, not huge when alone
+            let px = (bh * 0.075).clamp(16.0 * self.s(), 34.0 * self.s());
+            let pad = px * 0.55;
+            let tw = Self::text_width(&f.bold, px, name).min(bw - pad * 4.0);
+            let (w, h) = (tw + pad * 2.0 + px * 0.25, px * 1.2 + pad);
+            let (x, y) = (r[0] * pw + pad, r[3] * ph - h - pad);
+            Self::rect(pm, x + 2.0, y + 3.0, w, h, px * 0.25, Color::from_rgba8(0, 0, 0, 80));
+            Self::rect(pm, x, y, w, h, px * 0.25, rgba(st.bg, st.bg_opacity.max(0.75)));
+            Self::rect(pm, x, y, px * 0.25, h, 0.0, rgba(st.accent, 1.0));
+            Self::text(pm, &f.bold, px, x + px * 0.25 + pad, y + pad / 2.0, name, rgba(st.text, 1.0), (x, x + w - pad / 2.0));
         }
     }
 
@@ -1717,7 +1837,7 @@ impl Painter {
         Self::rect(pm, 0.0, edge, w, 3.0 * s, 0.0, rgba(st.accent, 1.0));
     }
 
-    fn draw_ink(&self, pm: &mut Pixmap, ink: &Ink, now: f64) {
+    fn draw_ink(&mut self, pm: &mut Pixmap, ink: &Ink, now: f64, font: &str) {
         let (w, h) = (self.w as f32, self.h as f32);
         let s = self.s();
         let at = |p: [f32; 2]| (p[0] * w, p[1] * h);
@@ -1727,6 +1847,11 @@ impl Painter {
             }
             match st.tool {
                 Tool::Chalk => self.chalk(pm, st, n as u32),
+                t if t.shape() => self.shape(pm, st),
+                Tool::Text => {
+                    let f = self.fonts(font);
+                    self.callout(pm, st, &f);
+                }
                 _ => {
                     let mut pb = PathBuilder::new();
                     let (x, y) = at(st.points[0]);
@@ -1816,6 +1941,89 @@ impl Painter {
     }
 
     /// chalk: a thin base line plus scattered grains
+    /// ring / line / arrow / frame between the two points of the drag
+    fn shape(&self, pm: &mut Pixmap, st: &InkStroke) {
+        let (w, h, s) = (self.w as f32, self.h as f32, self.s());
+        let (Some(a), Some(b)) = (st.points.first(), st.points.last()) else { return };
+        let (ax, ay, bx, by) = (a[0] * w, a[1] * h, b[0] * w, b[1] * h);
+        let width = (st.width * s).max(1.0);
+        let stroke = Stroke { width, line_cap: LineCap::Round, line_join: LineJoin::Round, ..Default::default() };
+        let color = paint(rgba(st.color, 1.0));
+        // a soft dark edge keeps a bright mark readable on a white slide and the reverse
+        let shadow = Stroke { width: width + 3.0 * s, ..stroke.clone() };
+        let dark = paint(Color::from_rgba8(0, 0, 0, 55));
+        let mut draw = |path: tiny_skia::Path| {
+            pm.stroke_path(&path, &dark, &shadow, Transform::identity(), None);
+            pm.stroke_path(&path, &color, &stroke, Transform::identity(), None);
+        };
+        match st.tool {
+            Tool::Circle => {
+                let (x0, y0, x1, y1) = (ax.min(bx), ay.min(by), ax.max(bx), ay.max(by));
+                if let Some(r) = Rect::from_ltrb(x0, y0, x1.max(x0 + 1.0), y1.max(y0 + 1.0)) {
+                    if let Some(p) = PathBuilder::from_oval(r) {
+                        draw(p);
+                    }
+                }
+            }
+            Tool::Rect => {
+                let (x0, y0, x1, y1) = (ax.min(bx), ay.min(by), ax.max(bx), ay.max(by));
+                if let Some(r) = Rect::from_ltrb(x0, y0, x1.max(x0 + 1.0), y1.max(y0 + 1.0)) {
+                    draw(PathBuilder::from_rect(r));
+                }
+            }
+            Tool::Underline | Tool::Arrow => {
+                let mut pb = PathBuilder::new();
+                pb.move_to(ax, ay);
+                pb.line_to(bx + 0.01, by);
+                if let Some(p) = pb.finish() {
+                    draw(p);
+                }
+                if st.tool == Tool::Arrow {
+                    let (dx, dy) = (bx - ax, by - ay);
+                    let len = dx.hypot(dy).max(0.001);
+                    let (ux, uy) = (dx / len, dy / len);
+                    let head = (width * 3.6).max(16.0 * s).min(len * 0.8);
+                    let half = head * 0.55;
+                    let (bx0, by0) = (bx - ux * head, by - uy * head);
+                    let mut pb = PathBuilder::new();
+                    pb.move_to(bx + ux * width * 0.6, by + uy * width * 0.6);
+                    pb.line_to(bx0 - uy * half, by0 + ux * half);
+                    pb.line_to(bx0 + uy * half, by0 - ux * half);
+                    pb.close();
+                    if let Some(p) = pb.finish() {
+                        pm.fill_path(&p, &color, FillRule::Winding, Transform::identity(), None);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// text callout: a rounded label in the ink colour, text in black or white for contrast
+    fn callout(&self, pm: &mut Pixmap, st: &InkStroke, f: &Fonts) {
+        let text = st.text.trim();
+        let Some(p) = st.points.first() else { return };
+        if text.is_empty() {
+            return;
+        }
+        let (w, h, s) = (self.w as f32, self.h as f32, self.s());
+        let px = (22.0 + st.width * 2.2) * s;
+        let pad = px * 0.42;
+        let lines: Vec<&str> = text.lines().take(4).collect();
+        let tw = lines.iter().map(|l| Self::text_width(&f.bold, px, l)).fold(0.0, f32::max).min(w * 0.6);
+        let (bw, bh) = (tw + pad * 2.0, lines.len() as f32 * px * 1.25 + pad * 1.2);
+        // the click is the top-left corner, kept inside the picture
+        let x = (p[0] * w).clamp(0.0, (w - bw).max(0.0));
+        let y = (p[1] * h).clamp(0.0, (h - bh).max(0.0));
+        let lum = 0.2126 * st.color[0] as f32 + 0.7152 * st.color[1] as f32 + 0.0722 * st.color[2] as f32;
+        let ink = if lum > 150.0 { Color::from_rgba8(20, 20, 20, 255) } else { Color::WHITE };
+        Self::rect(pm, x + 2.0 * s, y + 3.0 * s, bw, bh, px * 0.3, Color::from_rgba8(0, 0, 0, 70));
+        Self::rect(pm, x, y, bw, bh, px * 0.3, rgba(st.color, 0.94));
+        for (i, l) in lines.iter().enumerate() {
+            Self::text(pm, &f.bold, px, x + pad, y + pad * 0.6 + i as f32 * px * 1.25, l, ink, (x, x + bw - pad * 0.5));
+        }
+    }
+
     fn chalk(&self, pm: &mut Pixmap, st: &InkStroke, seed: u32) {
         let (w, h) = (self.w as f32, self.h as f32);
         let s = self.s();
@@ -1974,12 +2182,17 @@ mod tests {
         o.ticker.enabled = true;
         o.timer.enabled = true;
         let mut ink = Ink::default();
-        ink.strokes.push(InkStroke { tool: Tool::Pen, color: [255, 0, 0], width: 6.0, points: vec![[0.3, 0.4], [0.5, 0.5], [0.6, 0.45]] });
-        ink.strokes.push(InkStroke { tool: Tool::Chalk, color: [255, 255, 255], width: 8.0, points: vec![[0.3, 0.6], [0.6, 0.65]] });
-        ink.strokes.push(InkStroke { tool: Tool::Highlighter, color: [255, 230, 0], width: 8.0, points: vec![[0.2, 0.3], [0.7, 0.3]] });
+        ink.strokes.push(InkStroke::new(Tool::Pen, [255, 0, 0], 6.0, vec![[0.3, 0.4], [0.5, 0.5], [0.6, 0.45]]));
+        ink.strokes.push(InkStroke::new(Tool::Chalk, [255, 255, 255], 8.0, vec![[0.3, 0.6], [0.6, 0.65]]));
+        ink.strokes.push(InkStroke::new(Tool::Highlighter, [255, 230, 0], 8.0, vec![[0.2, 0.3], [0.7, 0.3]]));
+        ink.strokes.push(InkStroke::new(Tool::Circle, [0xf3, 0x70, 0x21], 6.0, vec![[0.62, 0.2], [0.82, 0.42]]));
+        ink.strokes.push(InkStroke::new(Tool::Underline, [255, 30, 40], 6.0, vec![[0.15, 0.78], [0.5, 0.78]]));
+        ink.strokes.push(InkStroke::new(Tool::Arrow, [0x1f, 0xae, 0x5c], 6.0, vec![[0.45, 0.15], [0.6, 0.28]]));
+        ink.strokes.push(InkStroke::new(Tool::Rect, [0x2f, 0x80, 0xed], 5.0, vec![[0.05, 0.05], [0.25, 0.22]]));
+        ink.strokes.push(InkStroke { text: "Doanh thu tăng 32%\nso với Q2".into(), ..InkStroke::new(Tool::Text, [0xff, 0xd6, 0x00], 6.0, vec![[0.66, 0.5]]) });
         ink.tool = Tool::Laser;
         ink.cursor = Some([0.7, 0.5]);
-        Scene { overlays: o, timer: TimerRun::default(), match_clock: TimerRun { started: None, accumulated: 1395.0 }, weather: Some(Weather { temp_c: 28.4, code: 2, humidity: 70.0, wind_kmh: 8.0 }), ink }
+        Scene { overlays: o, timer: TimerRun::default(), match_clock: TimerRun { started: None, accumulated: 1395.0 }, weather: Some(Weather { temp_c: 28.4, code: 2, humidity: 70.0, wind_kmh: 8.0 }), ink, tags: vec![("Nguyễn Văn An".into(), [0.52, 0.2, 0.97, 0.8])] }
     }
 
     #[test]
@@ -2051,6 +2264,41 @@ mod tests {
         assert!((x - (270.0 + 64.0)).abs() < 0.5 && (y - (155.0 - 36.0)).abs() < 0.5, "{x} {y}");
         assert!(p.image("/nope.png", 10.0, 10.0).is_none());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn shape_tools_ids_and_eraser() {
+        for t in [Tool::Off].into_iter().chain(Tool::ALL) {
+            assert_eq!(Tool::from_id(t.id()), Some(t));
+        }
+        assert_eq!(Tool::from_id("box"), Some(Tool::Rect));
+        let mut ink = Ink::default();
+        ink.strokes.push(InkStroke::new(Tool::Circle, [255, 0, 0], 6.0, vec![[0.2, 0.2], [0.6, 0.6]]));
+        ink.strokes.push(InkStroke::new(Tool::Arrow, [255, 0, 0], 6.0, vec![[0.7, 0.1], [0.9, 0.3]]));
+        // the middle of the ring is empty: nothing erased
+        ink.erase_at([0.4, 0.4], 0.02, 1.0);
+        assert_eq!(ink.strokes.len(), 2);
+        // on the ring's edge / on the arrow's shaft
+        ink.erase_at([0.6, 0.4], 0.02, 1.0);
+        assert_eq!(ink.strokes.len(), 1);
+        ink.erase_at([0.8, 0.2], 0.02, 1.0);
+        assert!(ink.strokes.is_empty());
+    }
+
+    #[test]
+    fn shapes_and_callouts_draw() {
+        let mut r = Painter::new(640, 360);
+        let mut scene = Scene::default();
+        scene.ink.strokes.push(InkStroke::new(Tool::Rect, [0, 0, 255], 6.0, vec![[0.1, 0.1], [0.3, 0.3]]));
+        scene.ink.strokes.push(InkStroke { text: "Chú thích".into(), ..InkStroke::new(Tool::Text, [255, 214, 0], 6.0, vec![[0.5, 0.5]]) });
+        let px = r.render(&scene, 0.0, local_now());
+        let at = |x: usize, y: usize| px[(y * 640 + x) * 4..(y * 640 + x) * 4 + 4].to_vec();
+        // frame edge (x = 0.1 * 640 = 64) is blue, its inside clear
+        assert!(at(64, 70)[2] > 200, "{:?}", at(64, 70));
+        assert_eq!(at(128, 70)[3], 0);
+        // callout box filled yellow
+        let c = at(325, 185);
+        assert!(c[0] > 200 && c[1] > 150 && c[2] < 80, "{c:?}");
     }
 
     #[test]
@@ -2131,8 +2379,8 @@ mod tests {
     #[test]
     fn eraser() {
         let mut ink = Ink::default();
-        ink.strokes.push(InkStroke { tool: Tool::Pen, color: [0; 3], width: 4.0, points: vec![[0.1, 0.1], [0.2, 0.2]] });
-        ink.strokes.push(InkStroke { tool: Tool::Pen, color: [0; 3], width: 4.0, points: vec![[0.8, 0.8]] });
+        ink.strokes.push(InkStroke::new(Tool::Pen, [0; 3], 4.0, vec![[0.1, 0.1], [0.2, 0.2]]));
+        ink.strokes.push(InkStroke::new(Tool::Pen, [0; 3], 4.0, vec![[0.8, 0.8]]));
         ink.erase_at([0.2, 0.21], 0.03, 16.0 / 9.0);
         assert_eq!(ink.strokes.len(), 1);
     }

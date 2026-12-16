@@ -45,7 +45,11 @@ pub(super) struct Live {
     pub(super) ink: Ink,
     ink_color: [u8; 3],
     ink_width: f32,
+    /// callout text placed by the Text tool
+    ink_text: String,
     stroking: bool,
+    /// stroke being drawn from the tablet page: its id there and its index here
+    remote_stroke: Option<(String, usize)>,
     /// presenter zoom: x0, y0, scale (1 = whole picture)
     zoom: Option<[f32; 3]>,
     pub(super) tools_open: bool,
@@ -62,7 +66,7 @@ pub(super) struct Live {
     pub(super) group_filter: Option<usize>,
     /// scoreboard undo (newest last)
     pub(super) score_undo: Vec<ScoreSnap>,
-    /// page shown by the remote QR: 0 remote, 1 scorekeeper, 2 OBS overlay
+    /// page shown by the remote QR: 0 remote, 1 scorekeeper, 2 OBS overlay, 3 tablet drawing
     qr_page: u8,
 }
 
@@ -77,7 +81,9 @@ impl Default for Live {
             ink: Ink::default(),
             ink_color: INK_COLORS[0].0,
             ink_width: 6.0,
+            ink_text: String::new(),
             stroking: false,
+            remote_stroke: None,
             zoom: None,
             tools_open: false,
             locked: false,
@@ -137,19 +143,9 @@ fn item_flag<'a>(o: &'a mut overlay::Overlays, item: &str) -> Option<&'a mut boo
 }
 
 fn tool_from(name: &str) -> Option<Tool> {
-    Some(match name {
-        "off" | "none" => Tool::Off,
-        "pointer" => Tool::Pointer,
-        "laser" => Tool::Laser,
-        "spotlight" => Tool::Spotlight,
-        "zoom" => Tool::Zoom,
-        "pen" => Tool::Pen,
-        "highlighter" => Tool::Highlighter,
-        "chalk" => Tool::Chalk,
-        "eraser" => Tool::Eraser,
-        _ => return None,
-    })
+    Tool::from_id(name)
 }
+
 
 /// small round toggle switch; true when flipped
 pub(super) fn switch(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
@@ -355,7 +351,7 @@ impl App {
             (_, Some((port, key))) => {
                 self.live.remote = None;
                 if self.live.remote_error.as_ref().is_none_or(|(_, at)| at.elapsed() > Duration::from_secs(5)) {
-                    match Remote::start(port, &key, self.live.tap.clone()) {
+                    match Remote::start(port, &key, self.live.tap.clone(), self.shared.program_tap.clone()) {
                         Ok(r) => {
                             self.live.remote = Some(r);
                             self.live.remote_error = None;
@@ -380,7 +376,7 @@ impl App {
             }
         }
 
-        let scene = Scene { overlays: self.state.overlays.clone(), timer: self.live.timer, match_clock: self.live.match_clock, weather, ink: self.live.ink.clone() };
+        let scene = Scene { overlays: self.state.overlays.clone(), timer: self.live.timer, match_clock: self.live.match_clock, weather, ink: self.live.ink.clone(), tags: self.scene_tags() };
         if let Some(o) = self.live.overlay.as_mut() {
             o.update(&scene);
         }
@@ -428,6 +424,7 @@ impl App {
             "match_running": self.live.match_clock.running(),
             "locked": self.live.locked,
             "board": board,
+            "layout": {"kind": self.state.scene.kind.id(), "people": self.state.scene.people, "left": self.state.scene.people_left},
         })
         .to_string()
     }
@@ -499,6 +496,28 @@ impl App {
                 }
             }
             "score_reset" => self.score_do(|s| s.reset_match()),
+            // layout&kind=split|wide|sidebar|grid|full [&people=3,5] [&side=left|right]
+            "layout" => {
+                if let Some(p) = c.get("people") {
+                    self.state.scene.people = p.split(',').filter_map(|x| x.trim().parse().ok()).take(super::scene::MAX_PEOPLE).collect();
+                }
+                match c.get("side") {
+                    Some("left") => self.state.scene.people_left = true,
+                    Some("right") => self.state.scene.people_left = false,
+                    _ => {}
+                }
+                let kind = match c.get("kind") {
+                    Some("next") => {
+                        let all = crate::layout::SceneKind::ALL;
+                        Some(all[(all.iter().position(|k| *k == self.state.scene.kind).unwrap_or(0) + 1) % all.len()])
+                    }
+                    Some(k) => crate::layout::SceneKind::from_id(k),
+                    None => None,
+                };
+                if let Some(k) = kind {
+                    self.set_scene(k);
+                }
+            }
             "show" => {
                 let o = &mut self.state.overlays;
                 let item = c.get("item").unwrap_or("");
@@ -557,13 +576,46 @@ impl App {
                 if let Some(id) = n.checked_sub(1).and_then(|i| self.state.inputs.get(i)).map(|i| i.id) {
                     self.set_preview(id);
                     if c.action == "program" {
-                        self.take(TransitionKind::Cut);
+                        // tr=auto: with the chosen transition (presenter page), else a cut
+                        self.take(if c.get("tr") == Some("auto") { self.state.transition } else { TransitionKind::Cut });
                     }
                 }
             }
             "page" => {
                 let d = c.get("delta").and_then(|d| d.parse().ok()).unwrap_or(1);
                 self.page_on_air(d);
+            }
+            // drawing from the tablet page: id=stroke id, tool, color=rrggbb, w, pts="x,y;x,y" in 0..10000, text, done=1
+            "ink_stroke" => {
+                let tool = c.get("tool").and_then(tool_from).unwrap_or(Tool::Pen);
+                let color = c.get("color").and_then(|h| u32::from_str_radix(h.trim_start_matches('#'), 16).ok()).map(|v| [(v >> 16) as u8, (v >> 8) as u8, v as u8]).unwrap_or(self.live.ink_color);
+                let width = c.get("w").and_then(|w| w.parse::<f32>().ok()).unwrap_or(self.live.ink_width).clamp(1.0, 40.0);
+                let points: Vec<[f32; 2]> = c.get("pts").unwrap_or("").split(';').filter_map(|p| {
+                    let (x, y) = p.split_once(',')?;
+                    Some([(x.trim().parse::<f32>().ok()? / 10000.0).clamp(0.0, 1.0), (y.trim().parse::<f32>().ok()? / 10000.0).clamp(0.0, 1.0)])
+                }).take(4000).collect();
+                let id = c.get("id").unwrap_or("").to_string();
+                let done = c.get("done") == Some("1");
+                if tool == Tool::Eraser {
+                    for p in &points {
+                        self.live.ink.erase_at(*p, 0.03, 16.0 / 9.0);
+                    }
+                    self.live.remote_stroke = None;
+                } else if !points.is_empty() {
+                    let stroke = InkStroke { text: c.get("text").unwrap_or("").chars().take(200).collect(), ..InkStroke::new(tool, color, width, points) };
+                    // the page resends the whole stroke while drawing: replace the draft
+                    let n = self.live.ink.strokes.len();
+                    match &self.live.remote_stroke {
+                        Some((sid, i)) if *sid == id && *i < n => self.live.ink.strokes[*i] = stroke,
+                        _ => {
+                            self.live.ink.strokes.push(stroke);
+                            self.live.remote_stroke = Some((id, n));
+                        }
+                    }
+                }
+                if done {
+                    self.live.remote_stroke = None;
+                }
             }
             "ink" => {
                 if let Some(t) = c.get("tool").and_then(tool_from) {
@@ -573,9 +625,13 @@ impl App {
                     }
                 }
                 match c.get("op") {
-                    Some("clear") => self.live.ink.strokes.clear(),
+                    Some("clear") => {
+                        self.live.ink.strokes.clear();
+                        self.live.remote_stroke = None;
+                    }
                     Some("undo") => {
                         self.live.ink.strokes.pop();
+                        self.live.remote_stroke = None;
                     }
                     _ => {}
                 }
@@ -603,7 +659,7 @@ impl App {
             let picked = if !self.live.tools_open {
                 None
             } else {
-                [(egui::Key::P, Tool::Pointer), (egui::Key::L, Tool::Laser), (egui::Key::S, Tool::Spotlight), (egui::Key::Z, Tool::Zoom), (egui::Key::D, Tool::Pen), (egui::Key::H, Tool::Highlighter), (egui::Key::K, Tool::Chalk), (egui::Key::E, Tool::Eraser)]
+                [(egui::Key::P, Tool::Pointer), (egui::Key::L, Tool::Laser), (egui::Key::S, Tool::Spotlight), (egui::Key::Z, Tool::Zoom), (egui::Key::D, Tool::Pen), (egui::Key::H, Tool::Highlighter), (egui::Key::K, Tool::Chalk), (egui::Key::E, Tool::Eraser), (egui::Key::O, Tool::Circle), (egui::Key::U, Tool::Underline), (egui::Key::A, Tool::Arrow), (egui::Key::R, Tool::Rect), (egui::Key::T, Tool::Text)]
                     .into_iter()
                     .find(|(k, _)| i.key_pressed(*k) && !i.modifiers.command)
                     .map(|(_, t)| t)
@@ -677,7 +733,7 @@ impl App {
                     if let Some(p) = pointer {
                         let (color, width) = (self.live.ink_color, self.live.ink_width);
                         let color = if tool == Tool::Highlighter && color == INK_COLORS[0].0 { [0xff, 0xd6, 0x00] } else { color };
-                        self.live.ink.strokes.push(InkStroke { tool, color, width, points: vec![norm(p)] });
+                        self.live.ink.strokes.push(InkStroke::new(tool, color, width, vec![norm(p)]));
                         self.live.stroking = !resp.clicked();
                     }
                 } else if self.live.stroking && resp.dragged() {
@@ -690,6 +746,48 @@ impl App {
                 }
                 if resp.drag_stopped() {
                     self.live.stroking = false;
+                }
+            }
+            t if t.shape() => {
+                if resp.drag_started() {
+                    if let Some(p) = pointer {
+                        let n = norm(p);
+                        self.live.ink.strokes.push(InkStroke::new(t, self.live.ink_color, self.live.ink_width, vec![n, n]));
+                        self.live.stroking = true;
+                    }
+                } else if self.live.stroking && resp.dragged() {
+                    let level = t == Tool::Underline && ui.input(|i| i.modifiers.shift);
+                    if let (Some(p), Some(st)) = (pointer, self.live.ink.strokes.last_mut()) {
+                        let mut n = norm(p);
+                        if level {
+                            n[1] = st.points[0][1];
+                        }
+                        if st.points.len() == 2 {
+                            st.points[1] = n;
+                        }
+                    }
+                }
+                if resp.drag_stopped() {
+                    self.live.stroking = false;
+                    // a click without a real drag leaves nothing behind
+                    if let Some(st) = self.live.ink.strokes.last() {
+                        let (a, b) = (st.points[0], st.points[st.points.len() - 1]);
+                        if ((b[0] - a[0]) * aspect).hypot(b[1] - a[1]) < 0.01 {
+                            self.live.ink.strokes.pop();
+                        }
+                    }
+                }
+            }
+            Tool::Text => {
+                if resp.clicked() {
+                    if let Some(p) = pointer {
+                        let text = self.live.ink_text.trim().to_string();
+                        if text.is_empty() {
+                            self.toast("Gõ nội dung vào ô Chú thích trên thanh công cụ trước");
+                        } else {
+                            self.live.ink.strokes.push(InkStroke { text, ..InkStroke::new(Tool::Text, self.live.ink_color, self.live.ink_width, vec![norm(p)]) });
+                        }
+                    }
                 }
             }
             Tool::Eraser => {
@@ -723,7 +821,34 @@ impl App {
             _ => (1.0, st.width),
         };
         let color = Color32::from_rgba_unmultiplied(st.color[0], st.color[1], st.color[2], (alpha * 255.0) as u8);
-        let pts: Vec<egui::Pos2> = st.points.iter().map(|p| pic.min + egui::vec2(p[0] * pic.width(), p[1] * pic.height())).collect();
+        let at = |p: [f32; 2]| pic.min + egui::vec2(p[0] * pic.width(), p[1] * pic.height());
+        if st.tool.shape() {
+            let w = (st.width * k).max(1.0);
+            let stroke = Stroke::new(w, color);
+            let (a, b) = (at(st.points[0]), at(st.points[st.points.len() - 1]));
+            let r = egui::Rect::from_two_pos(a, b);
+            match st.tool {
+                Tool::Rect => {
+                    painter.rect_stroke(r, 0.0, stroke, egui::StrokeKind::Middle);
+                }
+                Tool::Circle => {
+                    let pts: Vec<egui::Pos2> = st.outline().into_iter().map(at).collect();
+                    painter.add(egui::Shape::closed_line(pts, stroke));
+                }
+                _ => {
+                    painter.line_segment([a, b], stroke);
+                    if st.tool == Tool::Arrow && a.distance(b) > 1.0 {
+                        let u = (b - a).normalized();
+                        let head = (w * 3.6).max(10.0).min(a.distance(b) * 0.8);
+                        let base = b - u * head;
+                        let n = egui::vec2(-u.y, u.x) * head * 0.55;
+                        painter.add(egui::Shape::convex_polygon(vec![b, base + n, base - n], color, Stroke::NONE));
+                    }
+                }
+            }
+            return;
+        }
+        let pts: Vec<egui::Pos2> = st.points.iter().map(|p| at(*p)).collect();
         let w = (width * k).max(1.0);
         if st.tool != Tool::Highlighter && w > 2.5 {
             // round joints
@@ -788,6 +913,19 @@ impl App {
                 })
                 .response
                 .on_hover_text("Kiểu và thời gian chuyển cảnh");
+                let sk = self.state.scene.kind;
+                let col = if sk == crate::layout::SceneKind::Full { ACCENT.gamma_multiply(1.3) } else { Color32::WHITE };
+                let r = ui.menu_button(RichText::new(format!("⊞ {}", sk.label())).size(13.0).color(col), |ui| {
+                    ui.set_min_width(470.0);
+                    ui.label(RichText::new("Bố cục khung hình (phím L)").small().color(MUTED));
+                    self.scene_kind_chips(ui);
+                    ui.separator();
+                    if ui.button("⚙  Chọn người, nền, bo góc…").clicked() {
+                        self.dock = Dock::Pip;
+                        ui.close_menu();
+                    }
+                });
+                r.response.on_hover_text("Chia đôi diễn giả | slide, cột khách, lưới khách — chuyển mượt");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
                     let out = self.projector;
@@ -813,6 +951,7 @@ impl App {
                             ui.close_menu();
                         }
                         ui.checkbox(&mut self.state.settings.ndi_output, "📡  Phát qua NDI");
+                        ui.checkbox(&mut self.state.settings.presenter_bar, "🎤  Thanh diễn giả trên màn chiếu").on_hover_text("Diễn giả tự chuyển slide, chuyển nguồn, đổi bố cục, vẽ highlight ngay trên màn chiếu (màn cảm ứng / chuột). Thanh chỉ hiện khi đưa chuột xuống cạnh dưới và không vào bản ghi, livestream.");
                         if out && ui.button(RichText::new("⏹  Tắt màn hình chiếu").color(PGM)).clicked() {
                             self.projector = false;
                             ui.close_menu();
@@ -891,7 +1030,19 @@ impl App {
                     self.live.zoom = None;
                 }
             });
-            ui.label(RichText::new("Vẽ / trỏ trực tiếp trên khung PROGRAM hoặc trên màn hình chiếu. Phím: P L S Z D H K E, Esc để tắt.").small().color(MUTED));
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("💬 Chú thích:").color(MUTED));
+                let r = ui.add(egui::TextEdit::singleline(&mut self.live.ink_text).hint_text("vd: Doanh thu tăng 32% — gõ rồi bấm lên slide").desired_width(ui.available_width().min(360.0)));
+                if r.gained_focus() || r.changed() {
+                    self.live.ink.tool = Tool::Text;
+                }
+                if let Some(url) = self.remote_page("/draw") {
+                    ui.hyperlink_to("📱 Vẽ bằng iPad", url).on_hover_text("Mở trang này trên iPad / máy tính bảng cùng mạng Wi-Fi: vẽ bằng bút hoặc ngón tay lên hình Program");
+                } else {
+                    ui.label(RichText::new("📱 iPad: bật Điều khiển từ xa ở Lớp phủ").small().color(MUTED));
+                }
+            });
+            ui.label(RichText::new("Vẽ / trỏ trực tiếp trên khung PROGRAM hoặc màn hình chiếu. Phím: P L S Z D H K · O khoanh · U gạch chân · A mũi tên · R khung · T chữ · E tẩy · Esc tắt.").small().color(MUTED));
         });
     }
 
@@ -1326,7 +1477,7 @@ impl App {
     }
 
     fn card_remote(&mut self, ui: &mut egui::Ui) {
-        let page = ["/", "/score", "/overlay"][self.live.qr_page.min(2) as usize];
+        let page = ["/", "/score", "/overlay", "/draw"][self.live.qr_page.min(3) as usize];
         let url = self.remote_page(page);
         let error = self.live.remote_error.as_ref().map(|(e, _)| e.clone());
         let mut on = self.state.settings.remote_enabled;
@@ -1337,7 +1488,7 @@ impl App {
         card(ui, "📱 Điều khiển từ xa", Some(&mut on), |ui| {
             ui.label(RichText::new("Điện thoại, Companion / Stream Deck, OBS… cùng mạng Wi-Fi/LAN.").small().color(MUTED));
             ui.horizontal(|ui| {
-                for (i, (t, tip)) in [("Bảng điều khiển", "CUT/AUTO, tên khách, chữ chạy, đồng hồ, tỷ số"), ("Chấm điểm", "Trang tỷ số cho trọng tài / người chấm: chạm bên thắng pha bóng"), ("Lớp phủ OBS", "Dán vào OBS → Browser Source (1920 x 1080): lớp phủ trong suốt")].iter().enumerate() {
+                for (i, (t, tip)) in [("Bảng điều khiển", "CUT/AUTO, tên khách, chữ chạy, đồng hồ, tỷ số"), ("Chấm điểm", "Trang tỷ số cho trọng tài / người chấm: chạm bên thắng pha bóng"), ("Lớp phủ OBS", "Dán vào OBS → Browser Source (1920 x 1080): lớp phủ trong suốt"), ("Vẽ iPad", "Mở trên iPad / máy tính bảng: khoanh, gạch chân, mũi tên, chú thích lên slide bằng bút hoặc ngón tay")].iter().enumerate() {
                     if ui.selectable_label(qr_page == i as u8, *t).on_hover_text(*tip).clicked() {
                         qr_page = i as u8;
                     }
@@ -1357,6 +1508,9 @@ impl App {
                             copy = Some(format!("{}/api/cmd?k={}&action=point&team=a", u.split('?').next().unwrap_or(u).trim_end_matches("/score").trim_end_matches("/overlay").trim_end_matches('/'), self.state.settings.remote_key));
                         }
                     });
+                    if qr_page == 3 {
+                        ui.label(RichText::new("Quét bằng iPad (cùng Wi-Fi) → vẽ bằng Apple Pencil hoặc ngón tay lên hình Program. Bật \"Chỉ bút\" để tay chạm không vẽ nhầm.").small().color(MUTED));
+                    }
                     if qr_page == 2 {
                         ui.label(RichText::new("OBS → Nguồn + → Browser → dán link, Rộng 1920, Cao 1080. Nền trong suốt, chỉ có đồ hoạ (tỷ số, tên, giờ…).").small().color(MUTED));
                     }

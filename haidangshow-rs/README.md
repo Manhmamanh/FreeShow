@@ -99,7 +99,9 @@ Vẽ / trỏ thẳng trên khung PROGRAM hoặc trên màn hình chiếu — kh�
 | 🔦 Tiêu điểm | S | Làm tối xung quanh, sáng vùng quanh chuột; lăn chuột đổi cỡ |
 | 🔍 Zoom | Z | Lăn chuột phóng to (tới 6×) quanh con trỏ, kéo để di chuyển, nhấp đúp về 100% |
 | ✏ Bút · 🖊 Dạ quang · ✒ Phấn | D · H · K | Vẽ; 8 màu, chỉnh độ dày |
-| ⌫ Tẩy | E | Xoá nét chạm vào |
+| ○ Khoanh · ➖ Gạch chân · ➡ Mũi tên · ⬜ Khung | O · U · A · R | Kéo chuột để khoanh vùng biểu đồ, gạch chân (giữ Shift = nằm ngang), chỉ mũi tên, đóng khung |
+| 💬 Chú thích | T | Gõ chữ vào ô *Chú thích* rồi bấm lên slide để đặt nhãn màu |
+| ⌫ Tẩy | E | Xoá nét / hình / chú thích chạm vào |
 Thêm: **Bảng đen / Bảng trắng** che Program để giảng bài, ⟲ hoàn tác (Ctrl/⌘+Z), 🗑 xoá nét, Esc tắt công cụ. Phím công cụ chỉ chạy khi thanh ✏ đang mở.
 
 ## Lớp phủ (✨ ở chân trang hoặc dưới Program)
@@ -134,11 +136,36 @@ Nút **+** (hoặc chạm trên điện thoại) = bên đó **thắng pha bóng
 - **🎨 Mẫu nhanh**: F88 (xanh #003A70 · cam #F37021), Thể thao, Bản tin, Tối giản, Sang trọng — áp cho mọi lớp phủ một lần.
 - Lớp phủ chỉ vẽ lại khi có thay đổi (đồng hồ: 1 lần/giây); phần tĩnh được giữ sẵn nên chữ chạy chỉ tốn ~2 ms/khung 1080p.
 
+## Bố cục khung hình (⊞ dưới Program, hoặc 🔲 PiP / Bố cục)
+| Bố cục | Dùng khi |
+|---|---|
+| Toàn màn hình | Chỉ hình Program |
+| **Chia đôi** | Slide/biểu đồ một nửa, diễn giả một nửa |
+| Nội dung lớn | Slide 2/3, diễn giả 1/3 khung đứng |
+| Cột khách | Slide lớn + cột tối đa 6 khách (16:9) |
+| Lưới khách | Chỉ khách mời, xếp lưới (talkshow, hội thảo) |
+- Các ô **trượt mượt** khi đổi bố cục (chỉnh 0–2 giây); người mới trượt vào từ cạnh gần nhất.
+- Slide/tài liệu đang lên Program nằm trong ô nội dung — CUT/AUTO và chuyển trang vẫn chạy trong ô đó.
+- Chọn người (thứ tự = thứ tự tick), người bên trái/phải, màu nền (mặc định xanh F88 #003A70), bo góc, viền, **tên dưới mỗi người**.
+- Phím **L** (khi thanh ✏ đóng) đổi bố cục kế tiếp. API: `action=layout&kind=split|wide|sidebar|grid|full&people=1,7&side=left`.
+
+## Chế độ diễn giả tự điều khiển
+- **Trên màn chiếu** (màn cảm ứng, TV tương tác hoặc chuột ở màn thứ 2): đưa chuột/chạm xuống cạnh dưới → hiện **thanh diễn giả**: ◀ ▶ slide, chạm tên nguồn để lên sóng (có hiệu ứng), đổi bố cục, bút / dạ quang / khoanh / mũi tên / laser / tẩy, hoàn tác, xoá. Thanh chỉ là giao diện, **không vào bản ghi, livestream, NDI**. Tắt ở ▼ cạnh ⏏ → *Thanh diễn giả trên màn chiếu*.
+- **Trên iPad / máy tính bảng**: trang **Vẽ iPad** (`/draw`) — xem hình Program trực tiếp (~4 hình/giây, chỉ tạo ảnh khi trang đang mở), vẽ bằng Apple Pencil hoặc ngón tay: bút, dạ quang, khoanh, gạch chân, mũi tên, khung, chữ, tẩy; nét hiện lên màn hình đang phát ngay khi đang vẽ. Hàng dưới: ◀ ▶ slide, **Lên sóng** (chạm nguồn = AUTO sang nguồn đó), **Bố cục**. Nút *Chỉ bút* bỏ qua tay chạm (chống chạm nhầm lòng bàn tay).
+
+## Người từ Zoom / Teams / Google Meet
+App không đăng nhập Zoom thay bạn; máy vẫn chạy Zoom bình thường, rồi lấy hình theo 1 trong 2 cách (tab 👤 Khách mời có hướng dẫn):
+1. **NDI từng người** (đẹp nhất, mỗi người một nguồn có tiếng): có trên **Zoom Rooms** (quản trị viên bật *Allow NDI* trong web portal: Room Management → Zoom Rooms → Account Settings → Meeting; Room phải là host) và Teams (quản trị viên bật NDI trong chính sách cuộc họp). ⚠ Cần kiểm tra: tài khoản Zoom thường có thể không có NDI.
+2. **Quay cửa sổ Zoom + cắt từng người**: Zoom để Gallery, ẩn khung tự xem → thêm cửa sổ Zoom (tab NDI / Màn hình) → chuột phải ô nguồn → **✂ Cắt khung**: chọn ô trong lưới 2×2 / 3×3 / 4×4 hoặc kéo thanh cắt trái/trên/phải/dưới. Thêm người: **➕ Nhân bản** rồi cắt ô khác (mỗi bản là một luồng quay riêng, tốn thêm CPU; bản sao tự tắt tiếng).
+
+Sau đó vào Bố cục → tick các người → *Cột khách* hoặc *Lưới khách*. Khách không dùng Zoom thì mời bằng link/QR (mục Khách mời) — không cần cài app.
+
 ## Điều khiển từ xa (điện thoại, Companion, Stream Deck, app tỷ số…)
 Lớp phủ → 📱 Điều khiển từ xa → bật, chọn trang rồi quét **mã QR** bằng điện thoại cùng Wi-Fi/LAN:
 - **Bảng điều khiển** (`/`): CUT/AUTO/FTB, chọn nguồn, đổi trang, tỷ số, đồng hồ, tên khách, chữ chạy, bật/tắt lớp phủ, laser/tiêu điểm.
 - **Chấm điểm** (`/score`): 2 ô lớn, **chạm bên thắng pha bóng**; ↺ Hoàn tác, −1, đổi giao, set kế, đổi bên, trận mới; chọn môn, sửa tên đội/giải/luật. Bóng rổ có +2/+3/lỗi, bóng đá có thẻ đỏ + đồng hồ. Nhiều điện thoại mở cùng lúc được (trọng tài + bàn kỹ thuật), tất cả đồng bộ.
 - **Lớp phủ OBS** (`/overlay`): trang nền trong suốt cho OBS Browser Source (1920 × 1080) — xem mục Livestream.
+- **Vẽ iPad** (`/draw`): bàn diễn giả — xem mục Chế độ diễn giả.
 
 API cho phần mềm khác (GET, mọi lệnh cần `k=` mã truy cập hiện trong app; nút *Copy API mẫu*):
 ```
@@ -160,9 +187,12 @@ http://IP:8090/api/cmd?k=MA&action=timer&op=toggle             op: start|pause|t
 http://IP:8090/api/cmd?k=MA&action=match&op=toggle             đồng hồ trận; op: start|pause|toggle|reset
 http://IP:8090/api/cmd?k=MA&action=theme&name=sport            name: f88|sport|news|minimal|luxury
 http://IP:8090/api/cmd?k=MA&action=cut      (auto, ftb)
-http://IP:8090/api/cmd?k=MA&action=preview&n=2                 (program&n=2 = cắt thẳng)
+http://IP:8090/api/cmd?k=MA&action=preview&n=2                 (program&n=2 = cắt thẳng; program&n=2&tr=auto = có hiệu ứng)
+http://IP:8090/api/cmd?k=MA&action=layout&kind=split&people=1   bố cục: full|split|wide|sidebar|grid|next; side=left|right
 http://IP:8090/api/cmd?k=MA&action=page&delta=1
-http://IP:8090/api/cmd?k=MA&action=ink&tool=laser              tool: off|pointer|laser|spotlight|zoom|pen|highlighter|chalk|eraser; op=clear|undo
+http://IP:8090/api/cmd?k=MA&action=ink&tool=laser              tool: off|pointer|laser|spotlight|zoom|pen|highlighter|chalk|circle|underline|arrow|rect|text|eraser; op=clear|undo
+http://IP:8090/api/cmd?k=MA&action=ink_stroke&tool=circle&color=f37021&w=6&pts=1000,1000;4000,3000&done=1   vẽ (toạ độ 0–10000); text=… cho chú thích
+http://IP:8090/program.jpg?k=MA                                ảnh Program hiện tại (JPEG)
 ```
 Bitfocus Companion: module *Generic HTTP* → GET URL ở trên. Đổi mã truy cập thì link cũ hết hiệu lực.
 
@@ -197,14 +227,17 @@ FFmpeg đóng gói không có SRT, nên dùng UDP/NDI để vào OBS.
 | C | CUT |
 | B | FTB (fade to black) |
 | ← → / PgUp PgDn | Đổi trang tài liệu |
-| P L S Z D H K E | Công cụ trình chiếu (khi thanh ✏ mở); Esc tắt; Ctrl/⌘+Z hoàn tác |
+| P L S Z D H K E · O U A R T | Công cụ trình chiếu (khi thanh ✏ mở); Esc tắt; Ctrl/⌘+Z hoàn tác |
+| L (thanh ✏ đóng) | Đổi bố cục kế tiếp |
 | Nhấp đúp ô | Lên sóng ngay |
-| Chuột phải ô | Đổi tên, FX, PiP, tự chuyển trang, xoá… |
+| Chuột phải ô | Đổi tên, FX, ✂ cắt khung / nhân bản, PiP, tự chuyển trang, xoá… |
 
 ## Chưa có (giai đoạn sau)
 - Máy chủ TURN cho khách ở mạng quá chặt.
 - Replay.
 - Livestream đã test thật với máy chủ RTMP + đầu nhận UDP cục bộ (Linux, x264); chưa phát thử lên YouTube/Facebook/TikTok thật và chưa chạy VideoToolbox trên Mac.
+- Bàn diễn giả iPad đã test bằng giả lập iPad Pro (Chromium); chưa thử Safari + Apple Pencil thật.
+- Chưa kết nối trực tiếp vào phòng Zoom bằng Zoom SDK (dùng NDI hoặc quay cửa sổ như trên).
 - NDI, quay cửa sổ, nhận diện màn hình và thời tiết chưa thử trên máy thật (container build là Linux, không có Internet ra ngoài) — cần anh test và báo lỗi.
 
 ## Dev

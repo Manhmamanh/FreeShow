@@ -212,8 +212,8 @@ impl App {
                 let tex = if live { self.textures.get(&id).map(|(t, _)| *t) } else { None };
                 match (tex, input.kind.has_picture()) {
                     (Some(t), true) => {
-                        let aspect = self.source_size(id).map(|(sw, sh)| sw as f32 / sh.max(1) as f32).unwrap_or(16.0 / 9.0);
-                        painter.image(t, fit(rect, aspect), egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+                        let (aspect, uv) = self.picture_view(id);
+                        painter.image(t, fit(rect, aspect), uv, Color32::WHITE);
                     }
                     _ => {
                         let (icon, text) = match input.kind {

@@ -8,7 +8,7 @@ struct Draw {
     // opacity, border px, radius px, wipe: only draw where x >= this (0..1 of the target)
     style: vec4<f32>,
     border_color: vec4<f32>,
-    // target width, height (px)
+    // target width, height (px), clip right (0..1, only draw where x <= this)
     out_size: vec4<f32>,
 };
 
@@ -37,7 +37,8 @@ fn fs_main(in: VOut) -> @location(0) vec4<f32> {
     // sample first: texture sampling must happen in uniform control flow
     let uv = mix(d.uv.xy, d.uv.zw, in.local);
     var c = textureSample(tex, samp, uv);
-    if (in.pos.x / d.out_size.x < d.style.w) {
+    let fx = in.pos.x / d.out_size.x;
+    if (fx < d.style.w || fx > d.out_size.z) {
         discard;
     }
     let size = (d.rect.zw - d.rect.xy) * d.out_size.xy;

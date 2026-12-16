@@ -5,7 +5,7 @@
 //! source; draw the program (layers, transition, PiP); when recording, convert the program to packed
 //! I420 on the GPU and read 1.5 bytes/pixel back for FFmpeg.
 
-use crate::layout::{program_layers, Layer};
+use crate::layout::{base_layers, pip_layers, scene_layers, Layer, SceneDraw};
 use crate::lut::{self, Lut};
 use crate::source::{Frame, PixelFormat, Source};
 use crate::state::{Fx, Pip, TransitionState};
@@ -42,8 +42,12 @@ pub struct Plan {
     pub record: Option<FrameSlot>,
     /// NDI output: same program frames for the NDI sender
     pub ndi: Option<FrameSlot>,
+    /// inputs showing only a part of their picture (x0, y0, x1, y1 in 0..1)
+    pub crops: HashMap<u32, [f32; 4]>,
     /// livestream encoder: same program frames
     pub stream: Option<FrameSlot>,
+    /// scene layout (split screen, guests…); None = program fills the output
+    pub scene: Option<SceneDraw>,
     /// full-frame transparent pictures laid over everything (graphics, presenter ink)
     pub overlays: Vec<u32>,
     /// presenter zoom: the part of the program shown (x0, y0, x1, y1, 0..1)
@@ -74,6 +78,82 @@ pub struct Shared {
     stop: AtomicBool,
     /// called after every composed frame (the window redraws in step with the program)
     pub on_frame: Mutex<Option<Box<dyn Fn() + Send>>>,
+    /// program pictures for the tablet drawing page (only while it is open)
+    pub program_tap: Arc<ProgramTap>,
+}
+
+/// latest program picture: number, size, I420
+type TapPicture = (u64, u32, u32, Arc<Vec<u8>>);
+
+/// Program pictures for a page outside the app (the iPad drawing page). Costs nothing until a
+/// page asks; then the compositor copies at most 4 pictures a second, turned into JPEG on demand.
+#[derive(Default)]
+pub struct ProgramTap {
+    want_until: Mutex<f64>,
+    last_copy: Mutex<f64>,
+    frame: Mutex<Option<TapPicture>>,
+    jpeg: Mutex<Option<(u64, Arc<Vec<u8>>)>>,
+    counter: std::sync::atomic::AtomicU64,
+}
+
+impl ProgramTap {
+    /// the compositor should copy this frame
+    fn due(&self) -> bool {
+        let now = now_secs();
+        now < *self.want_until.lock().unwrap() && now - *self.last_copy.lock().unwrap() >= 0.25
+    }
+
+    fn put(&self, w: u32, h: u32, i420: Arc<Vec<u8>>) {
+        *self.last_copy.lock().unwrap() = now_secs();
+        let n = self.counter.fetch_add(1, Ordering::Relaxed) + 1;
+        *self.frame.lock().unwrap() = Some((n, w, h, i420));
+    }
+
+    /// newest picture as JPEG (at most `max_w` wide), unless the page already has picture `have`
+    pub fn jpeg(&self, have: u64, max_w: u32) -> Option<(u64, Arc<Vec<u8>>)> {
+        *self.want_until.lock().unwrap() = now_secs() + 4.0;
+        let (n, w, h, data) = self.frame.lock().unwrap().clone()?;
+        if n == have {
+            return None;
+        }
+        if let Some((jn, j)) = self.jpeg.lock().unwrap().as_ref() {
+            if *jn == n {
+                return Some((n, j.clone()));
+            }
+        }
+        let rgb = i420_to_rgb_scaled(&data, w, h, max_w)?;
+        let mut out = Vec::new();
+        let enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 72);
+        image::ImageEncoder::write_image(enc, &rgb.2, rgb.0, rgb.1, image::ExtendedColorType::Rgb8).ok()?;
+        let j = Arc::new(out);
+        *self.jpeg.lock().unwrap() = Some((n, j.clone()));
+        Some((n, j))
+    }
+}
+
+/// packed I420 -> RGB, shrunk (nearest) to at most `max_w` wide; BT.709 limited range
+pub fn i420_to_rgb_scaled(data: &[u8], w: u32, h: u32, max_w: u32) -> Option<(u32, u32, Vec<u8>)> {
+    let (w, h) = (w as usize, h as usize);
+    if data.len() < w * h * 3 / 2 || w < 2 || h < 2 {
+        return None;
+    }
+    let step = w.div_ceil(max_w.max(16) as usize).max(1);
+    let (ow, oh) = (w / step, h / step);
+    let (y_plane, rest) = data.split_at(w * h);
+    let (u_plane, v_plane) = rest.split_at((w / 2) * (h / 2));
+    let mut out = Vec::with_capacity(ow * oh * 3);
+    for oy in 0..oh {
+        let y = oy * step;
+        for ox in 0..ow {
+            let x = ox * step;
+            let yy = (y_plane[y * w + x] as f32 - 16.0) * 1.164;
+            let c = (y / 2) * (w / 2) + x / 2;
+            let (u, v) = (u_plane[c] as f32 - 128.0, v_plane[c] as f32 - 128.0);
+            let px = [yy + 1.793 * v, yy - 0.213 * u - 0.533 * v, yy + 2.112 * u];
+            out.extend(px.iter().map(|c| c.clamp(0.0, 255.0) as u8));
+        }
+    }
+    Some((ow as u32, oh as u32, out))
 }
 
 struct GpuSource {
@@ -454,8 +534,35 @@ impl Compositor {
                 t.progress = (((now_secs() - start) as f32) / duration.max(0.001)).clamp(0.0, 1.0);
             }
         }
-        let sizes: HashMap<u32, (u32, u32)> = self.sources.iter().filter(|(_, g)| g.seq > 0).map(|(id, g)| (*id, (g.width, g.height))).collect();
-        let mut layers: Vec<Layer> = program_layers(plan.program, transition.as_ref(), &plan.pips, |id| sizes.get(&id).copied(), (w, h));
+        let sizes: HashMap<u32, (u32, u32)> = self
+            .sources
+            .iter()
+            .filter(|(_, g)| g.seq > 0)
+            .map(|(id, g)| {
+                // a cropped input lays out with the size of its part
+                let size = match plan.crops.get(id) {
+                    Some(c) => (((c[2] - c[0]) * g.width as f32).round().max(1.0) as u32, ((c[3] - c[1]) * g.height as f32).round().max(1.0) as u32),
+                    None => (g.width, g.height),
+                };
+                (*id, size)
+            })
+            .collect();
+        let size_of = |id: u32| sizes.get(&id).copied();
+        let mut layers: Vec<Layer> = base_layers(plan.program, transition.as_ref(), &size_of, (w, h));
+        // scene layout: program in its box, presenter / guests beside it, moving smoothly
+        let mut clear = wgpu::Color::BLACK;
+        if let Some(sc) = &plan.scene {
+            let boxes = sc.anim.at(now_secs());
+            if !boxes.is_full() {
+                layers = scene_layers(layers, &boxes, sc, &size_of, (w, h));
+                let lin = |c: f32| if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) };
+                clear = wgpu::Color { r: lin(sc.background[0]) as f64, g: lin(sc.background[1]) as f64, b: lin(sc.background[2]) as f64, a: 1.0 };
+            }
+        }
+        layers.extend(pip_layers(&plan.pips, &size_of, (w, h)));
+        if !plan.crops.is_empty() {
+            crate::layout::crop_layers(&mut layers, &plan.crops);
+        }
         if let Some(z) = plan.zoom {
             crate::layout::zoom_layers(&mut layers, z);
         }
@@ -472,7 +579,7 @@ impl Compositor {
                 uv: l.uv,
                 style: [l.opacity, l.border, l.radius, l.clip_left],
                 border_color: [l.border_color[0], l.border_color[1], l.border_color[2], 1.0],
-                target: [w as f32, h as f32, 0.0, 0.0],
+                target: [w as f32, h as f32, l.clip_right, 0.0],
             };
             self.queue.write_buffer(&self.draw_uniforms, i as u64 * DRAW_SLOT, bytemuck::bytes_of(&u));
         }
@@ -480,7 +587,7 @@ impl Compositor {
         let view = self.program.as_ref().unwrap().0.create_view(&Default::default());
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("program"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &view, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } })],
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &view, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(clear), store: wgpu::StoreOp::Store } })],
             depth_stencil_attachment: None,
             timestamp_writes: None,
             occlusion_query_set: None,
@@ -557,12 +664,18 @@ impl Compositor {
         self.draw_program(&mut encoder, &plan);
         self.queue.submit([encoder.finish()]);
 
-        if plan.record.is_some() || plan.ndi.is_some() || plan.stream.is_some() {
-            // one read-back shared by REC, NDI and the livestream
+        let snapshot = self.shared.program_tap.due();
+        if plan.record.is_some() || plan.ndi.is_some() || plan.stream.is_some() || snapshot {
+            // one read-back shared by REC, NDI, the livestream and the drawing page
             if let Some(frame) = self.read_program_i420() {
                 let frame = Arc::new(frame);
                 for slot in plan.record.iter().chain(plan.ndi.iter()).chain(plan.stream.iter()) {
                     *slot.lock().unwrap() = Some(frame.clone());
+                }
+                if snapshot {
+                    if let Some((t, _)) = &self.program {
+                        self.shared.program_tap.put(t.width(), t.height(), frame);
+                    }
                 }
             }
         } else {
@@ -641,6 +754,18 @@ pub fn headless_device() -> Option<(wgpu::Device, wgpu::Queue)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn i420_snapshot_to_rgb() {
+        // 64x4 white limited-range picture, shrunk to 32 px wide
+        let (w, h) = (64u32, 4u32);
+        let mut f = vec![235u8; 256];
+        f.extend(vec![128u8; 128]);
+        let (ow, oh, rgb) = i420_to_rgb_scaled(&f, w, h, 32).unwrap();
+        assert_eq!((ow, oh, rgb.len()), (32, 2, 192));
+        assert!(rgb.iter().all(|c| *c >= 254));
+        assert!(i420_to_rgb_scaled(&f[..10], w, h, 2).is_none());
+    }
     use crate::state::{Chroma, InputKind, TransitionKind};
 
     fn still(path: &std::path::Path, rgb: [u8; 3], w: u32, h: u32) -> Arc<Source> {

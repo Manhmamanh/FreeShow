@@ -8,6 +8,8 @@
 //!   GET /api/cmd?k=KEY&action=…     run a command (see README for the list)
 //!   GET /score?k=KEY                scorekeeper page (tap a side = that side won the rally)
 //!   GET /overlay?k=KEY              transparent overlay page for OBS Browser Source
+//!   GET /draw?k=KEY                 tablet page: draw / circle / annotate over the live program
+//!   GET /program.jpg?k=KEY&n=N      latest program picture (204 when unchanged)
 
 use crossbeam_channel::{Receiver, Sender};
 use std::collections::HashMap;
@@ -16,6 +18,7 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use crate::gpu::ProgramTap;
 use crate::overlay::OverlayTap;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -40,7 +43,7 @@ pub struct Remote {
 }
 
 impl Remote {
-    pub fn start(port: u16, key: &str, tap: Arc<OverlayTap>) -> Result<Self, String> {
+    pub fn start(port: u16, key: &str, tap: Arc<OverlayTap>, program: Arc<ProgramTap>) -> Result<Self, String> {
         let listener = TcpListener::bind(("0.0.0.0", port)).map_err(|e| format!("Không mở được cổng {port}: {e}"))?;
         listener.set_nonblocking(true).map_err(|e| e.to_string())?;
         let (tx, rx) = crossbeam_channel::unbounded();
@@ -53,8 +56,8 @@ impl Remote {
                 while !sp.load(Ordering::Relaxed) {
                     match listener.accept() {
                         Ok((stream, _)) => {
-                            let (tx, st, k, tap) = (tx.clone(), st.clone(), k.clone(), tap.clone());
-                            std::thread::spawn(move || handle(stream, &k, &tx, &st, &tap));
+                            let (tx, st, k, tap, program) = (tx.clone(), st.clone(), k.clone(), tap.clone(), program.clone());
+                            std::thread::spawn(move || handle(stream, &k, &tx, &st, &tap, &program));
                         }
                         Err(_) => std::thread::sleep(Duration::from_millis(30)),
                     }
@@ -137,7 +140,7 @@ fn respond_with(stream: &mut TcpStream, status: &str, kind: &str, extra: &str, b
     let _ = stream.write_all(body);
 }
 
-fn handle(mut stream: TcpStream, key: &str, tx: &Sender<Command>, state: &Mutex<String>, tap: &OverlayTap) {
+fn handle(mut stream: TcpStream, key: &str, tx: &Sender<Command>, state: &Mutex<String>, tap: &OverlayTap, program: &ProgramTap) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let mut buf = vec![0u8; 16 * 1024];
     let mut n = 0;
@@ -171,6 +174,15 @@ fn handle(mut stream: TcpStream, key: &str, tx: &Sender<Command>, state: &Mutex<
         "/" | "/remote" => respond(&mut stream, "200 OK", "text/html; charset=utf-8", REMOTE_HTML.as_bytes()),
         "/score" => respond(&mut stream, "200 OK", "text/html; charset=utf-8", SCORE_HTML.as_bytes()),
         "/overlay" => respond(&mut stream, "200 OK", "text/html; charset=utf-8", OVERLAY_HTML.as_bytes()),
+        "/draw" => respond(&mut stream, "200 OK", "text/html; charset=utf-8", DRAW_HTML.as_bytes()),
+        "/program.jpg" => {
+            let have = params.get("n").and_then(|n| n.parse().ok()).unwrap_or(0);
+            let w = params.get("w").and_then(|n| n.parse().ok()).unwrap_or(1280u32).clamp(320, 1920);
+            match program.jpeg(have, w) {
+                Some((n, jpg)) => respond_with(&mut stream, "200 OK", "image/jpeg", &format!("X-Frame: {n}\r\n"), &jpg),
+                None => respond(&mut stream, "204 No Content", "text/plain", b""),
+            }
+        }
         "/overlay.png" => {
             let have = params.get("n").and_then(|n| n.parse().ok()).unwrap_or(0);
             match tap.png(have) {
@@ -224,6 +236,11 @@ input{flex:1;min-width:0;min-height:44px;border-radius:10px;border:1px solid var
 <div class="row"><button onclick="cmd('page',{delta:-1})">◀ Trang</button><button onclick="cmd('page',{delta:1})">Trang ▶</button></div>
 </div>
 
+<div class="card"><h2>Bố cục khung hình</h2>
+<div class="row" id="lay"><button data-k="full" onclick="cmd('layout',{kind:'full'})">Toàn màn hình</button><button data-k="split" onclick="cmd('layout',{kind:'split'})">Chia đôi</button><button data-k="wide" onclick="cmd('layout',{kind:'wide'})">Nội dung lớn</button></div>
+<div class="row" id="lay2"><button data-k="sidebar" onclick="cmd('layout',{kind:'sidebar'})">Cột khách</button><button data-k="grid" onclick="cmd('layout',{kind:'grid'})">Lưới khách</button><button onclick="cmd('layout',{side:S.layout?.left?'right':'left'})">↔ Đổi bên</button></div>
+</div>
+
 <div class="card"><h2>Tỷ số <button class="sw" id="sw-score" onclick="tog('score')">Hiện</button></h2>
 <div class="score"><div class="team" id="ta">A</div><div></div><div class="team" id="tb">B</div>
 <div class="n" id="sa">0</div><div>:</div><div class="n" id="sb">0</div></div>
@@ -268,9 +285,122 @@ ta.textContent=o.score?.team_a||'A';tb.textContent=o.score?.team_b||'B';sa.textC
 tm.textContent=S.timer||'00:00';mc.textContent=S.match_clock||'00:00';mgo.textContent=S.match_running?'⏸ Dừng trận':'▶ Đồng hồ trận';tgo.textContent=S.timer_running?'⏸ Dừng':'▶ Chạy';
 for(const k of['score','timer','lower','ticker','logo','info']){const b=document.getElementById('sw-'+k);if(b){b.classList.toggle('on',!!o[k]?.enabled);if(b.classList.contains('sw'))b.textContent=o[k]?.enabled?'Đang hiện':'Hiện'}}
 val('period',o.score?.period||'');val('ln',o.lower?.name||'');val('lt',o.lower?.title||'');val('tt',o.ticker?.text||'');
+document.querySelectorAll('#lay button,#lay2 button').forEach(b=>{if(b.dataset.k)b.classList.toggle('on',S.layout?.kind===b.dataset.k)});
 const box=srcs;box.innerHTML='';(S.inputs||[]).forEach(i=>{const b=document.createElement('button');b.textContent=i.n+'. '+i.name;
 if(i.id===S.program)b.className='pgm';else if(i.id===S.preview)b.className='pvw';b.onclick=()=>cmd('preview',{n:i.n});box.appendChild(b)})}
 poll();setInterval(poll,1000);
+</script></body></html>"##;
+
+/// tablet page (iPad + Apple Pencil, or a finger): draw, circle, underline, arrows, frames and
+/// text callouts over the live program; strokes show on the output as they are drawn
+const DRAW_HTML: &str = r##"<!doctype html>
+<html lang="vi"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Haidangshow · Bàn diễn giả</title>
+<style>
+:root{--navy:#003A70;--orange:#F37021;--bg:#0b1220;--card:#121c30;--line:#2a3a5a;--text:#e8eef8;--muted:#8a9bb8}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font:14px/1.3 -apple-system,system-ui,Segoe UI,Roboto,sans-serif;overflow:hidden;overscroll-behavior:none}
+#bar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:8px 10px;background:var(--card);border-bottom:1px solid var(--line)}
+#bar .g{display:flex;gap:4px;align-items:center}#bar .sep{width:1px;height:30px;background:var(--line);margin:0 2px}
+button{min-width:44px;height:40px;border:0;border-radius:9px;background:#1a263e;color:var(--text);font-size:14px;font-weight:600;padding:0 10px}
+button.on{background:var(--orange);color:#fff}button:active{transform:scale(.96)}
+.sw{width:30px;height:30px;min-width:30px;border-radius:50%;border:2px solid #0000;padding:0}.sw.on{border-color:#fff;box-shadow:0 0 0 2px var(--orange)}
+#st{margin-left:auto;font-size:12px;color:var(--muted)}
+#bar2{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:6px 10px;background:#0f1828;border-bottom:1px solid var(--line)}
+#bar2 .lbl{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.05em}#bar2 .g{display:flex;gap:4px;flex-wrap:wrap}
+button.big{min-width:64px;font-size:20px}button.pgm{background:#e5293f;color:#fff}
+#bar,#bar2{position:relative;z-index:2}
+#wrap{position:absolute;left:0;right:0;bottom:0;display:flex;align-items:center;justify-content:center}
+#stage{position:relative;background:#000;box-shadow:0 0 0 1px var(--line);touch-action:none}
+#stage img,#stage canvas{position:absolute;inset:0;width:100%;height:100%}
+#stage img{object-fit:fill;pointer-events:none}
+#hint{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:var(--muted);pointer-events:none;text-align:center;padding:20px}
+</style></head><body>
+<div id="bar">
+ <div class="g" id="tools"></div><span class="sep"></span>
+ <div class="g" id="colors"></div><span class="sep"></span>
+ <div class="g" id="widths"></div><span class="sep"></span>
+ <div class="g"><button onclick="cmd('ink',{op:'undo'})">↺ Hoàn tác</button><button onclick="cmd('ink',{op:'clear'})">Xoá hết</button></div><span class="sep"></span>
+ <div class="g"><button id="pen" onclick="penOnly=!penOnly;this.classList.toggle('on',penOnly)" title="Chỉ nhận Apple Pencil, bỏ qua tay chạm (chống chạm nhầm bằng lòng bàn tay)">✎ Chỉ bút</button></div>
+ <span id="st">đang kết nối…</span>
+</div>
+<div id="bar2">
+ <div class="g"><button class="big" onclick="cmd('page',{delta:-1})">◀</button><button class="big" onclick="cmd('page',{delta:1})">▶</button></div><span class="sep"></span>
+ <span class="lbl">Lên sóng</span><div class="g" id="srcs"></div><span class="sep"></span>
+ <span class="lbl">Bố cục</span><div class="g" id="lays"></div>
+</div>
+<div id="wrap"><div id="stage"><img id="pic" alt=""><canvas id="cv"></canvas><div id="hint">Đang chờ hình Program…</div></div></div>
+<script>
+const K=new URLSearchParams(location.search).get('k')||'';
+const TOOLS=[['pen','Bút'],['highlighter','Dạ quang'],['circle','Khoanh'],['underline','Gạch chân'],['arrow','Mũi tên'],['rect','Khung'],['text','Chữ'],['eraser','Tẩy']];
+const COLORS=['e5293f','f37021','ffd600','1fae5c','2f80ed','003a70','ffffff','111111'];
+const WIDTHS=[[4,'Mảnh'],[7,'Vừa'],[12,'Đậm']];
+const LAYS=[['full','Toàn màn hình'],['split','Chia đôi'],['wide','Nội dung lớn'],['sidebar','Cột khách'],['grid','Lưới khách']];
+let tool='pen',color='e5293f',width=7,penOnly=false,aspect=16/9,frame=0,cur=null,seq=0,busy=false,queued=null;
+const $=id=>document.getElementById(id);
+function chips(box,list,get,set,render){box.innerHTML='';list.forEach(v=>{const b=document.createElement('button');render(b,v);b.onclick=()=>{set(v);chips(box,list,get,set,render)};if(get(v))b.classList.add('on');box.appendChild(b)})}
+function ui(){chips($('tools'),TOOLS,v=>v[0]===tool,v=>tool=v[0],(b,v)=>b.textContent=v[1]);
+chips($('colors'),COLORS,v=>v===color,v=>color=v,(b,v)=>{b.className='sw';b.style.background='#'+v});
+chips($('widths'),WIDTHS,v=>v[0]===width,v=>width=v[0],(b,v)=>b.textContent=v[1])}
+ui();
+const stage=$('stage'),cv=$('cv'),ctx=cv.getContext('2d');
+// sources and layouts: one tap = on air (with the app's transition)
+let S={},sig='';
+async function state(){try{const r=await fetch('/api/state?k='+K);S=await r.json()}catch(e){}
+const key=JSON.stringify([S.inputs,S.program,S.layout]);if(key!==sig){sig=key;
+const box=$('srcs');box.innerHTML='';(S.inputs||[]).slice(0,10).forEach(i=>{const b=document.createElement('button');b.textContent=i.name;if(i.id===S.program)b.className='pgm';b.onclick=()=>{cmd('program',{n:i.n,tr:'auto'});setTimeout(state,300)};box.appendChild(b)});
+const lb=$('lays');lb.innerHTML='';LAYS.forEach(([k,t])=>{const b=document.createElement('button');b.textContent=t;if(S.layout?.kind===k)b.className='on';b.onclick=()=>{cmd('layout',{kind:k});setTimeout(state,300)};lb.appendChild(b)});fit()}
+setTimeout(state,1000)}
+function fit(){const top=$('bar').offsetHeight+$('bar2').offsetHeight;$('wrap').style.top=top+'px';const W=innerWidth-12,H=innerHeight-top-12;let w=W,h=W/aspect;if(h>H){h=H;w=H*aspect}
+stage.style.width=w+'px';stage.style.height=h+'px';const r=devicePixelRatio||1;cv.width=w*r;cv.height=h*r;ctx.setTransform(r,0,0,r,0,0);redraw()}
+addEventListener('resize',fit);
+function q(p){return Math.round(p[0]*10000)+','+Math.round(p[1]*10000)}
+async function cmd(a,p={}){try{await fetch('/api/cmd?'+new URLSearchParams({k:K,action:a,...p}))}catch(e){}}
+// one request at a time; while busy only the newest version of the stroke waits
+function send(s,done){const pts=s.pts.length>1500?s.pts.filter((_,i)=>i%Math.ceil(s.pts.length/1500)===0||i===s.pts.length-1):s.pts;
+const p={id:s.id,tool:s.tool,color:s.color,w:s.w,pts:pts.map(q).join(';')};if(s.text)p.text=s.text;if(done)p.done=1;
+if(busy){queued=p;return}go(p)}
+async function go(p){busy=true;try{await fetch('/api/cmd?'+new URLSearchParams({k:K,action:'ink_stroke',...p}))}catch(e){}busy=false;if(queued){const n=queued;queued=null;go(n)}}
+let lastSend=0;
+function pos(e){const r=stage.getBoundingClientRect();return[Math.min(1,Math.max(0,(e.clientX-r.left)/r.width)),Math.min(1,Math.max(0,(e.clientY-r.top)/r.height))]}
+function ok(e){return!(penOnly&&e.pointerType==='touch')}
+stage.addEventListener('pointerdown',e=>{if(!ok(e))return;e.preventDefault();stage.setPointerCapture(e.pointerId);const p=pos(e);
+if(tool==='text'){const t=prompt('Nội dung chú thích');if(t&&t.trim()){send({id:'t'+Date.now(),tool,color,w:width,pts:[p],text:t.trim()},true)}return}
+cur={id:'s'+Date.now()+'-'+(seq++),tool,color,w:width,pts:[p]};if(tool!=='pen'&&tool!=='highlighter'&&tool!=='eraser')cur.pts=[p,p];redraw()});
+stage.addEventListener('pointermove',e=>{if(!cur||!ok(e))return;e.preventDefault();
+const evs=e.getCoalescedEvents?e.getCoalescedEvents():[e];
+for(const ev of evs){const p=pos(ev);if(cur.pts.length===2&&!['pen','highlighter','eraser'].includes(cur.tool)){cur.pts[1]=p}else{const l=cur.pts[cur.pts.length-1];if(Math.hypot((p[0]-l[0])*aspect,p[1]-l[1])>0.002)cur.pts.push(p)}}
+redraw();const now=performance.now();if(now-lastSend>70){lastSend=now;send(cur,false)}});
+function end(e){if(!cur)return;const s=cur;cur=null;
+const a=s.pts[0],b=s.pts[s.pts.length-1];if(s.pts.length===2&&Math.hypot((b[0]-a[0])*aspect,b[1]-a[1])<0.01&&s.tool!=='eraser'){redraw();return}
+send(s,true);drafts.push({s,t:performance.now()});redraw()}
+stage.addEventListener('pointerup',end);stage.addEventListener('pointercancel',end);
+// strokes stay drawn here until the program picture carries them
+let drafts=[];
+function draw(s){const W=stage.clientWidth,H=stage.clientHeight,P=s.pts.map(p=>[p[0]*W,p[1]*H]);const lw=Math.max(1.5,s.w*H/1080);
+ctx.lineCap='round';ctx.lineJoin='round';ctx.strokeStyle='#'+s.color;ctx.fillStyle='#'+s.color;ctx.lineWidth=lw;ctx.globalAlpha=1;
+if(s.tool==='eraser'){ctx.strokeStyle='rgba(255,255,255,.5)';ctx.lineWidth=H*0.06;ctx.setLineDash([])}
+if(s.tool==='highlighter'){ctx.globalAlpha=.38;ctx.lineWidth=lw*3.2;ctx.lineCap='square'}
+const[a,b]=[P[0],P[P.length-1]];ctx.beginPath();
+if(s.tool==='circle'){ctx.ellipse((a[0]+b[0])/2,(a[1]+b[1])/2,Math.abs(b[0]-a[0])/2,Math.abs(b[1]-a[1])/2,0,0,Math.PI*2);ctx.stroke()}
+else if(s.tool==='rect'){ctx.strokeRect(Math.min(a[0],b[0]),Math.min(a[1],b[1]),Math.abs(b[0]-a[0]),Math.abs(b[1]-a[1]))}
+else if(s.tool==='underline'||s.tool==='arrow'){ctx.moveTo(a[0],a[1]);ctx.lineTo(b[0],b[1]);ctx.stroke();
+ if(s.tool==='arrow'){const d=Math.hypot(b[0]-a[0],b[1]-a[1])||1,ux=(b[0]-a[0])/d,uy=(b[1]-a[1])/d,h=Math.min(Math.max(lw*3.6,10),d*.8),bx=b[0]-ux*h,by=b[1]-uy*h;
+ ctx.beginPath();ctx.moveTo(b[0],b[1]);ctx.lineTo(bx-uy*h*.55,by+ux*h*.55);ctx.lineTo(bx+uy*h*.55,by-ux*h*.55);ctx.closePath();ctx.fill()}}
+else{ctx.moveTo(a[0],a[1]);P.slice(1).forEach(p=>ctx.lineTo(p[0],p[1]));if(P.length===1)ctx.lineTo(a[0]+.1,a[1]+.1);ctx.stroke()}
+ctx.globalAlpha=1}
+function redraw(){ctx.clearRect(0,0,cv.width,cv.height);const now=performance.now();drafts=drafts.filter(d=>now-d.t<1500);drafts.forEach(d=>{if(d.s.tool!=='eraser')draw(d.s)});if(cur)draw(cur)}
+// live program picture (only fetched while this page is open)
+let url=null,fails=0;
+async function poll(){try{const r=await fetch('/program.jpg?'+new URLSearchParams({k:K,n:frame,w:Math.min(1920,Math.round(stage.clientWidth*(devicePixelRatio||1)))}));
+if(r.status===200){frame=+r.headers.get('X-Frame')||frame+1;const b=await r.blob();const u=URL.createObjectURL(b);const img=$('pic');img.onload=()=>{if(url)URL.revokeObjectURL(url);url=u;const a=img.naturalWidth/img.naturalHeight;if(Math.abs(a-aspect)>.01){aspect=a;fit()}$('hint').style.display='none';
+ // a newer picture carries the finished strokes
+ const now=performance.now();drafts=drafts.filter(d=>now-d.t<350);redraw()};img.src=u}
+$('st').textContent='● trực tiếp';$('st').style.color='#1fae5c';fails=0}catch(e){if(++fails>2){$('st').textContent='mất kết nối';$('st').style.color='#e5293f'}}
+setTimeout(poll,document.hidden?1500:250)}
+fit();poll();state();
 </script></body></html>"##;
 
 /// transparent page for OBS → Browser Source (1920 x 1080): shows the app's overlay graphics
@@ -430,11 +560,11 @@ mod tests {
 
     #[test]
     fn server_round_trip() {
-        let r = Remote::start(0, "key123", Arc::default());
+        let r = Remote::start(0, "key123", Arc::default(), Arc::default());
         // port 0 is not reachable by URL; bind a real free port instead
         drop(r);
         let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        let r = Remote::start(port, "key123", Arc::default()).unwrap();
+        let r = Remote::start(port, "key123", Arc::default(), Arc::default()).unwrap();
         *r.state.lock().unwrap() = r#"{"x":1}"#.into();
         let get = |path: &str| {
             let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
@@ -450,6 +580,9 @@ mod tests {
         assert!(get("/overlay?k=key123").contains("overlay.png"));
         // nothing drawn yet: no picture
         assert!(get("/overlay.png?k=key123&n=0").starts_with("HTTP/1.1 204"));
+        assert!(get("/draw?k=key123").contains("ink_stroke"));
+        // no program picture yet (nothing composed in this test)
+        assert!(get("/program.jpg?k=key123&n=0").starts_with("HTTP/1.1 204"));
         assert!(get("/api/cmd?k=key123&action=score&team=a&delta=1").contains("\"ok\":true"));
         let c = r.commands.recv_timeout(Duration::from_secs(2)).unwrap();
         assert_eq!(c.action, "score");
