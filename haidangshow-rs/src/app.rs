@@ -213,7 +213,17 @@ impl App {
 
         let shared = Arc::new(Shared::default());
         let ctx = cc.egui_ctx.clone();
-        *shared.on_frame.lock().unwrap() = Some(Box::new(move || ctx.request_repaint()));
+        let sh = Arc::downgrade(&shared);
+        *shared.on_frame.lock().unwrap() = Some(Box::new(move || {
+            // the window follows the program, at most `ui_fps` times a second (input events
+            // still repaint at once); the output itself keeps its full frame rate
+            let fps = sh.upgrade().map(|s| s.ui_fps.load(Ordering::Relaxed)).unwrap_or(0);
+            if fps == 0 {
+                ctx.request_repaint();
+            } else {
+                ctx.request_repaint_after(Duration::from_secs_f32(1.0 / fps as f32));
+            }
+        }));
         let compositor = cc.wgpu_render_state.as_ref().map(|rs| Compositor::spawn(rs.device.clone(), rs.queue.clone(), shared.clone()));
         let engine = Engine::start(true);
 
@@ -740,12 +750,34 @@ impl App {
         let fx = self.state.inputs.iter().filter(|i| i.fx.is_active()).map(|i| (i.id, i.fx.clone())).collect();
         let crops = self.state.inputs.iter().filter_map(|i| i.cropped().map(|c| (i.id, c))).collect();
         let scene_draw = self.scene_plan();
+        let active = self.active_inputs(scene_draw.as_ref());
+        // small pictures in the source list: 8 a second is plenty
+        let thumb_fps = if self.state.settings.live_thumbnails { 8 } else { 0 };
+        // the projector window is drawn with the interface: it keeps the full frame rate
+        let ui_fps = if self.projector || self.state.settings.ui_fps >= self.state.settings.fps { 0 } else { self.state.settings.ui_fps };
+        self.shared.ui_fps.store(ui_fps, Ordering::Relaxed);
         let mut plan = self.shared.plan.lock().unwrap();
         let record = plan.record.take();
         let ndi = self.ndi_out.as_ref().map(|o| o.slot.clone());
         let stream = self.golive.slot();
         let (overlays, zoom) = self.live_plan();
-        *plan = Plan { program: self.state.program, transition: self.transition, pips, fx, width: self.state.settings.width, height: self.state.settings.height, fps: self.state.settings.fps, record, ndi, stream, overlays, zoom, scene: scene_draw, crops };
+        *plan = Plan { program: self.state.program, transition: self.transition, pips, fx, width: self.state.settings.width, height: self.state.settings.height, fps: self.state.settings.fps, record, ndi, stream, overlays, zoom, scene: scene_draw, crops, active, thumb_fps };
+    }
+
+    /// sources seen on an output or a monitor right now: these get every frame
+    fn active_inputs(&self, scene: Option<&crate::layout::SceneDraw>) -> HashSet<u32> {
+        let mut a: HashSet<u32> = self.state.program.into_iter().chain(self.state.preview).collect();
+        if let Some(t) = &self.transition {
+            a.extend([t.from, t.to]);
+        }
+        a.extend(self.state.active_pip_inputs());
+        if let Some(sc) = scene {
+            a.extend(sc.anim.from.people.iter().chain(sc.anim.to.people.iter()).map(|(id, _)| *id));
+        }
+        if self.dock == Dock::Fx {
+            a.extend(self.fx_input);
+        }
+        a
     }
 
     fn update_audio(&mut self) {
@@ -1709,7 +1741,12 @@ impl App {
                         ui.selectable_value(&mut s.fps, f, f.to_string());
                     }
                     ui.separator();
-                    ui.checkbox(&mut s.live_thumbnails, "Hình thu nhỏ trực tiếp");
+                    ui.checkbox(&mut s.live_thumbnails, "Hình thu nhỏ trực tiếp").on_hover_text("Ô nguồn không lên sóng chỉ cập nhật 8 hình/giây để nhẹ máy");
+                    ui.separator();
+                    ui.label("Giao diện:").on_hover_text("Số lần vẽ lại cửa sổ điều khiển mỗi giây. Hình xuất (REC, LIVE, máy chiếu) luôn giữ đủ FPS ở trên.");
+                    for (v, l) in [(15, "15"), (30, "30"), (60, "60")] {
+                        ui.selectable_value(&mut s.ui_fps, v, l);
+                    }
                     ui.separator();
                     ui.label("Cỡ chữ giao diện:");
                     for (v, l) in [(0.9, "Nhỏ"), (1.0, "Vừa"), (1.15, "Lớn"), (1.3, "Rất lớn")] {

@@ -44,6 +44,11 @@ pub struct Plan {
     pub ndi: Option<FrameSlot>,
     /// inputs showing only a part of their picture (x0, y0, x1, y1 in 0..1)
     pub crops: HashMap<u32, [f32; 4]>,
+    /// inputs seen on an output or a monitor right now (uploaded every frame); the others
+    /// only refresh their small picture in the source list
+    pub active: std::collections::HashSet<u32>,
+    /// refresh rate of the source-list pictures (0 = only when the picture changes size)
+    pub thumb_fps: u32,
     /// livestream encoder: same program frames
     pub stream: Option<FrameSlot>,
     /// scene layout (split screen, guests…); None = program fills the output
@@ -80,6 +85,8 @@ pub struct Shared {
     pub on_frame: Mutex<Option<Box<dyn Fn() + Send>>>,
     /// program pictures for the tablet drawing page (only while it is open)
     pub program_tap: Arc<ProgramTap>,
+    /// redraw rate of the control window (0 = with every composed frame)
+    pub ui_fps: std::sync::atomic::AtomicU32,
 }
 
 /// latest program picture: number, size, I420
@@ -169,6 +176,19 @@ struct GpuSource {
     fx: Option<Fx>,
     lut_path: Option<String>,
     generation: u64,
+    /// last picture upload
+    uploaded: Instant,
+}
+
+/// copy submitted, map requested: the submission, the map result, and "also for the drawing page"
+type PendingRead = (wgpu::SubmissionIndex, std::sync::mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>, bool);
+
+/// one read-back buffer of the ring
+struct Readback {
+    buffer: wgpu::Buffer,
+    /// (w, h, padded row)
+    size: (u32, u32, u32),
+    pending: Option<PendingRead>,
 }
 
 pub struct Compositor {
@@ -192,6 +212,9 @@ pub struct Compositor {
     sources: HashMap<u32, GpuSource>,
     program: Option<(wgpu::Texture, u64)>,
     i420: Option<(wgpu::Texture, wgpu::Buffer, u32)>,
+    /// pipelined read-back: frame N is copied while frame N-1 is read (no stall on the GPU)
+    ring: Vec<Readback>,
+    ring_next: usize,
     generation: u64,
     uploads: u32,
 }
@@ -349,6 +372,8 @@ impl Compositor {
             sources: HashMap::new(),
             program: None,
             i420: None,
+            ring: Vec::new(),
+            ring_next: 0,
             generation: 0,
             uploads: 0,
         };
@@ -432,7 +457,7 @@ impl Compositor {
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&target_view) }, wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) }],
         });
         self.generation += 1;
-        GpuSource { width: w, height: h, format: frame.format, planes, target, uniform, convert_group, draw_group, seq: 0, fx: None, lut_path, generation: self.generation }
+        GpuSource { width: w, height: h, format: frame.format, planes, target, uniform, convert_group, draw_group, seq: 0, fx: None, lut_path, generation: self.generation, uploaded: Instant::now() }
     }
 
     fn convert_group(&mut self, planes: &[wgpu::Texture], format: PixelFormat, uniform: &wgpu::Buffer, lut_path: Option<&str>) -> wgpu::BindGroup {
@@ -485,7 +510,11 @@ impl Compositor {
             }
             let lut_size = fx.lut_path.as_deref().and_then(|p| self.luts.get(p)).map(|(_, n)| *n);
             let g = self.sources.get_mut(&id).unwrap();
-            let new_frame = g.seq != frame.seq;
+            // a source nobody watches (only its small picture in the list) is uploaded a few
+            // times a second instead of every frame: less copying, less GPU bandwidth
+            let idle = !plan.active.is_empty() && !plan.active.contains(&id) && !plan.overlays.contains(&id);
+            let thumb_due = plan.thumb_fps > 0 && g.uploaded.elapsed().as_secs_f32() >= 1.0 / plan.thumb_fps as f32;
+            let new_frame = g.seq != frame.seq && (!idle || g.seq == 0 || thumb_due);
             let fx_changed = g.fx.as_ref() != Some(fx);
             if !new_frame && !fx_changed {
                 continue;
@@ -503,6 +532,7 @@ impl Compositor {
                     PixelFormat::Rgba | PixelFormat::RgbaPremul => write_plane(&self.queue, &g.planes[0], &frame.data, w, h, 4),
                 }
                 g.seq = frame.seq;
+                g.uploaded = Instant::now();
                 self.uploads += 1;
             }
             self.queue.write_buffer(&g.uniform, 0, bytemuck::bytes_of(&fx_uniform(g.format, fx, lut_size)));
@@ -601,7 +631,8 @@ impl Compositor {
         }
     }
 
-    /// program -> packed I420 bytes (blocking readback, runs on the compositor thread)
+    /// program -> packed I420 bytes (blocking readback; tests check the picture with it)
+    #[cfg(test)]
     fn read_program_i420(&mut self) -> Option<Vec<u8>> {
         let (program, _) = self.program.as_ref()?;
         let (w, h) = (program.width(), program.height());
@@ -655,6 +686,82 @@ impl Compositor {
         Some(out)
     }
 
+    /// program -> I420 into a ring buffer (encoded in the frame's own command buffer)
+    fn encode_readback(&mut self, encoder: &mut wgpu::CommandEncoder) -> Option<usize> {
+        let (program, _) = self.program.as_ref()?;
+        let (w, h) = (program.width(), program.height());
+        let rows = h + h / 2;
+        let padded = w.div_ceil(256) * 256;
+        if self.i420.as_ref().is_none_or(|(t, _, _)| t.width() != w || t.height() != rows) {
+            let t = texture(&self.device, "i420", w, rows, wgpu::TextureFormat::R8Unorm, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC, &[]);
+            let b = self.device.create_buffer(&wgpu::BufferDescriptor { label: Some("i420-readback"), size: (padded * rows) as u64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
+            self.i420 = Some((t, b, padded));
+        }
+        if self.ring.first().is_none_or(|r| r.size != (w, h, padded)) {
+            self.ring = (0..2)
+                .map(|_| Readback { buffer: self.device.create_buffer(&wgpu::BufferDescriptor { label: Some("i420-ring"), size: (padded * rows) as u64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false }), size: (w, h, padded), pending: None })
+                .collect();
+            self.ring_next = 0;
+        }
+        let i = self.ring_next;
+        // this slot still holds an older frame nobody collected: drop it
+        if let Some((sub, rx, _)) = self.ring[i].pending.take() {
+            let _ = self.device.poll(wgpu::Maintain::WaitForSubmissionIndex(sub));
+            if matches!(rx.recv(), Ok(Ok(()))) {
+                self.ring[i].buffer.unmap();
+            }
+        }
+        let (target, _, _) = self.i420.as_ref().unwrap();
+        let src_view = program.create_view(&Default::default());
+        let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("i420"), layout: &self.i420_layout, entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&src_view) }] });
+        {
+            let view = target.create_view(&Default::default());
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("i420"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &view, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            pass.set_pipeline(&self.i420_pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo { texture: target, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            wgpu::TexelCopyBufferInfo { buffer: &self.ring[i].buffer, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(padded), rows_per_image: Some(rows) } },
+            wgpu::Extent3d { width: w, height: rows, depth_or_array_layers: 1 },
+        );
+        self.ring_next = (i + 1) % self.ring.len();
+        Some(i)
+    }
+
+    /// packed I420 of a finished ring slot (waits only for that frame's own submission)
+    fn collect_readback(&mut self, i: usize) -> Option<(Vec<u8>, bool)> {
+        let (sub, rx, snapshot) = self.ring.get_mut(i)?.pending.take()?;
+        let _ = self.device.poll(wgpu::Maintain::WaitForSubmissionIndex(sub));
+        if !matches!(rx.recv(), Ok(Ok(()))) {
+            return None;
+        }
+        let r = &self.ring[i];
+        let (w, h, padded) = r.size;
+        let rows = h + h / 2;
+        let slice = r.buffer.slice(..);
+        let mut out = Vec::with_capacity((w * rows) as usize);
+        {
+            let data = slice.get_mapped_range();
+            if padded == w {
+                out.extend_from_slice(&data[..(w * rows) as usize]);
+            } else {
+                for row in data.chunks(padded as usize).take(rows as usize) {
+                    out.extend_from_slice(&row[..w as usize]);
+                }
+            }
+        }
+        r.buffer.unmap();
+        Some((out, snapshot))
+    }
+
     /// one frame: sources, program, recording, publish views
     pub fn tick(&mut self) {
         let started = Instant::now();
@@ -662,24 +769,33 @@ impl Compositor {
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("frame") });
         self.update_sources(&mut encoder, &plan);
         self.draw_program(&mut encoder, &plan);
-        self.queue.submit([encoder.finish()]);
 
         let snapshot = self.shared.program_tap.due();
-        if plan.record.is_some() || plan.ndi.is_some() || plan.stream.is_some() || snapshot {
-            // one read-back shared by REC, NDI, the livestream and the drawing page
-            if let Some(frame) = self.read_program_i420() {
+        let outputs = plan.record.is_some() || plan.ndi.is_some() || plan.stream.is_some();
+        // the slot copied last frame (finished on the GPU by now)
+        let previous = (self.ring_next + self.ring.len().max(1) - 1) % self.ring.len().max(1);
+        let slot = if outputs || snapshot { self.encode_readback(&mut encoder) } else { None };
+        let sub = self.queue.submit([encoder.finish()]);
+        if let Some(i) = slot {
+            let (tx, rx) = std::sync::mpsc::channel();
+            self.ring[i].buffer.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+                let _ = tx.send(r);
+            });
+            self.ring[i].pending = Some((sub, rx, snapshot));
+        }
+        let _ = self.device.poll(wgpu::Maintain::Poll);
+        // one read-back shared by REC, NDI, the livestream and the drawing page (one frame late)
+        if !self.ring.is_empty() && Some(previous) != slot {
+            if let Some((frame, snap)) = self.collect_readback(previous) {
                 let frame = Arc::new(frame);
-                for slot in plan.record.iter().chain(plan.ndi.iter()).chain(plan.stream.iter()) {
-                    *slot.lock().unwrap() = Some(frame.clone());
+                for s in plan.record.iter().chain(plan.ndi.iter()).chain(plan.stream.iter()) {
+                    *s.lock().unwrap() = Some(frame.clone());
                 }
-                if snapshot {
-                    if let Some((t, _)) = &self.program {
-                        self.shared.program_tap.put(t.width(), t.height(), frame);
-                    }
+                if snap {
+                    let (w, h, _) = self.ring[previous].size;
+                    self.shared.program_tap.put(w, h, frame);
                 }
             }
-        } else {
-            let _ = self.device.poll(wgpu::Maintain::Poll);
         }
 
         // publish texture views for the window
@@ -847,6 +963,93 @@ mod tests {
         let (_, _, v) = yuv_at(&f, 64, 36, 32, 18);
         assert!(v > 200, "keyed: red shows through, V={v}");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn pipelined_readback_feeds_the_recording_one_frame_later() {
+        let Some((mut c, shared, dir)) = setup("ring") else {
+            return;
+        };
+        shared.sources.lock().unwrap().insert(1, still(&dir.join("red.png"), [255, 0, 0], 64, 36));
+        let slot: FrameSlot = Arc::default();
+        {
+            let mut p = shared.plan.lock().unwrap();
+            p.program = Some(1);
+            p.record = Some(slot.clone());
+        }
+        c.tick();
+        c.tick();
+        let f = slot.lock().unwrap().take().expect("a frame after the second tick");
+        assert_eq!(f.len(), 64 * 36 * 3 / 2);
+        let (y, u, v) = yuv_at(&f, 64, 36, 32, 18);
+        assert!((y as i32 - 63).abs() <= 3 && (u as i32 - 102).abs() <= 3 && (v as i32 - 240).abs() <= 3, "red -> {y} {u} {v}");
+        // recording stopped, then started again: no stale buffer state
+        shared.plan.lock().unwrap().record = None;
+        c.tick();
+        shared.plan.lock().unwrap().record = Some(slot.clone());
+        c.tick();
+        c.tick();
+        assert!(slot.lock().unwrap().take().is_some());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn unwatched_sources_are_not_uploaded_every_frame() {
+        let Some((mut c, shared, dir)) = setup("idle") else {
+            return;
+        };
+        let (a, pa) = Source::pushed(16, 16);
+        let (b, pb) = Source::pushed(16, 16);
+        shared.sources.lock().unwrap().insert(1, Arc::new(a));
+        shared.sources.lock().unwrap().insert(2, Arc::new(b));
+        {
+            let mut p = shared.plan.lock().unwrap();
+            p.program = Some(1);
+            p.active = [1].into_iter().collect();
+            p.thumb_fps = 0;
+        }
+        for _ in 0..5 {
+            pa.push(vec![100; 16 * 16 * 3 / 2]);
+            pb.push(vec![100; 16 * 16 * 3 / 2]);
+            c.tick();
+        }
+        // source 1: every frame; source 2: its first picture only
+        assert_eq!(c.uploads, 6);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// cargo test --release --lib bench_tick -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn bench_tick_1080p_six_sources_recording() {
+        let Some((device, queue)) = headless_device() else { return };
+        let shared = Arc::new(Shared::default());
+        let slot: FrameSlot = Arc::default();
+        *shared.plan.lock().unwrap() = Plan { width: 1920, height: 1080, fps: 30, program: Some(1), record: Some(slot.clone()), active: [1, 2].into_iter().collect(), ..Default::default() };
+        let mut pushers = vec![];
+        for id in 1..=6u32 {
+            let (src, p) = Source::pushed(1920, 1080);
+            shared.sources.lock().unwrap().insert(id, Arc::new(src));
+            pushers.push(p);
+        }
+        let mut c = Compositor::new(device, queue, shared.clone());
+        let frame: Vec<u8> = (0..1920 * 1080 * 3 / 2).map(|i| (i % 251) as u8).collect();
+        let mut got = 0;
+        let mut total = Duration::ZERO;
+        for n in 0..90 {
+            for p in &pushers {
+                p.push(frame.clone());
+            }
+            let t = Instant::now();
+            c.tick();
+            if n >= 10 {
+                total += t.elapsed();
+            }
+            if slot.lock().unwrap().take().is_some() {
+                got += 1;
+            }
+        }
+        println!("BENCH tick avg {:.2} ms over 80 frames, {} frames read back, {} uploads", total.as_secs_f64() * 1000.0 / 80.0, got, c.uploads);
     }
 
     #[test]

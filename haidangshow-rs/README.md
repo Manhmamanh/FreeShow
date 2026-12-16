@@ -218,6 +218,12 @@ FFmpeg đóng gói không có SRT, nên dùng UDP/NDI để vào OBS.
 - Màn hình đã chọn bị rút ra: tự quay về cửa sổ thường và báo ⚠.
 - Cỡ chữ giao diện: Nhỏ / Vừa / Lớn / Rất lớn. Cỡ ô nguồn: thanh trượt dưới cùng.
 
+## Hiệu năng (Cài đặt, cạnh Độ phân giải / FPS)
+- **Hình Program/REC/LIVE luôn chạy đủ FPS đã chọn** (30/60); các tùy chọn dưới chỉ giảm tải phần giao diện.
+- **Giao diện: 15 / 30 / 60** — tốc độ vẽ lại cửa sổ điều khiển (mặc định 30). Máy yếu chọn 15. Khi mở màn chiếu, giao diện tự chạy đủ FPS để màn chiếu mượt.
+- **Hình thu nhỏ trực tiếp**: nguồn không lên sóng / không ở Preview chỉ cập nhật 8 hình/giây; tắt đi thì ô nguồn đứng hình, tiết kiệm GPU nhất.
+- Bên trong: nguồn không dùng không bị tải lên GPU mỗi khung; đọc hình ra REC/LIVE theo kiểu đường ống (trễ 1 khung ≈ 33 ms, không cảm nhận được) để GPU và CPU không chờ nhau.
+
 ## Phím tắt (F1 hoặc nút ? để xem trong app)
 | Phím | Việc |
 |---|---|

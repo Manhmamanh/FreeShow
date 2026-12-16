@@ -253,6 +253,8 @@ pub struct Settings {
     pub stream: crate::stream::StreamSettings,
     /// presenter bar on the projector screen (shows when the pointer nears the bottom edge)
     pub presenter_bar: bool,
+    /// how often the control window redraws (the output keeps its own frame rate)
+    pub ui_fps: u32,
 }
 
 impl Default for Settings {
@@ -275,6 +277,7 @@ impl Default for Settings {
             remote_key: String::new(),
             stream: Default::default(),
             presenter_bar: true,
+            ui_fps: 30,
         }
     }
 }
