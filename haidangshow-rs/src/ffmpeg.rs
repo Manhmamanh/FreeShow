@@ -113,26 +113,91 @@ pub fn list_devices() -> Devices {
     Devices { cameras, screens: vec![] }
 }
 
+/// macOS camera input; `mode` = "-video_size WxH -framerate F" picked from the camera's own list
+pub fn camera_input_args(source: &str, mode: Option<&[String]>, fps: u32) -> Vec<String> {
+    let mut args = vec!["-f".to_string(), "avfoundation".into()];
+    match mode {
+        Some(m) => args.extend(m.iter().cloned()),
+        None => args.extend(["-framerate".to_string(), fps.to_string()]),
+    }
+    args.extend(["-pixel_format".to_string(), "nv12".into(), "-i".into(), format!("{source}:none")]);
+    args
+}
+
 /// FFmpeg input arguments for a capture/test source
 pub fn capture_input_args(kind: crate::state::InputKind, source: &str, w: u32, h: u32, fps: u32) -> Vec<String> {
     use crate::state::InputKind::*;
     let s = |v: &str| v.to_string();
     match kind {
-        Camera if cfg!(target_os = "macos") => vec![
-            s("-f"),
-            s("avfoundation"),
-            s("-framerate"),
-            fps.to_string(),
-            s("-pixel_format"),
-            s("nv12"),
-            s("-i"),
-            format!("{source}:none"),
-        ],
+        Camera if cfg!(target_os = "macos") => camera_input_args(source, None, fps),
         Camera => vec![s("-f"), s("v4l2"), s("-framerate"), fps.to_string(), s("-i"), s(source)],
         Screen => vec![s("-f"), s("avfoundation"), s("-framerate"), fps.to_string(), s("-capture_cursor"), s("1"), s("-pixel_format"), s("nv12"), s("-i"), format!("{source}:none")],
         TestPattern => vec![s("-re"), s("-f"), s("lavfi"), s("-i"), format!("{}=size={w}x{h}:rate={fps}", if source.is_empty() { "testsrc2" } else { source })],
         Video => vec![s("-re"), s("-stream_loop"), s("-1"), s("-i"), s(source)],
         _ => vec![],
+    }
+}
+
+/// one capture mode a camera offers: width, height, frame-rate range
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CameraMode {
+    pub width: u32,
+    pub height: u32,
+    pub min_fps: f64,
+    pub max_fps: f64,
+}
+
+/// modes listed by avfoundation after "Supported modes:" ("  1280x720@[1.000000 30.000000]fps")
+pub fn parse_camera_modes(lines: &[String]) -> Vec<CameraMode> {
+    let mut out = vec![];
+    for l in lines {
+        let Some(at) = l.find("@[") else { continue };
+        let size = l[..at].rsplit(|c: char| c.is_whitespace() || c == ']').next().unwrap_or("");
+        let Some((w, h)) = size.split_once('x') else { continue };
+        let Some(end) = l[at + 2..].find(']') else { continue };
+        let range: Vec<f64> = l[at + 2..at + 2 + end].split_whitespace().filter_map(|v| v.parse().ok()).collect();
+        if let (Ok(width), Ok(height), [min_fps, max_fps]) = (w.trim().parse(), h.trim().parse(), range.as_slice()) {
+            let m = CameraMode { width, height, min_fps: *min_fps, max_fps: *max_fps };
+            if !out.contains(&m) {
+                out.push(m);
+            }
+        }
+    }
+    out
+}
+
+/// the mode closest to `w`x`h` that can run at `fps` (else the fastest), as avfoundation arguments
+pub fn pick_camera_mode(modes: &[CameraMode], w: u32, h: u32, fps: u32) -> Option<Vec<String>> {
+    let fps = fps as f64;
+    let best = modes.iter().min_by(|a, b| {
+        let score = |m: &CameraMode| {
+            let fits = m.min_fps <= fps + 0.01 && m.max_fps >= fps - 0.01;
+            // too small is worse than too big; frame rate matters most
+            let size = (m.height as f64 - h as f64).abs() / h as f64 + if m.height < h { 0.5 } else { 0.0 } + (m.width as f64 / m.height.max(1) as f64 - w as f64 / h.max(1) as f64).abs();
+            (if fits { 0.0 } else { 10.0 + (fps - m.max_fps.min(fps)) }) + size
+        };
+        score(a).total_cmp(&score(b))
+    })?;
+    let rate = if best.min_fps <= fps + 0.01 && best.max_fps >= fps - 0.01 { fps.clamp(best.min_fps, best.max_fps) } else { best.max_fps };
+    Some(vec!["-video_size".into(), format!("{}x{}", best.width, best.height), "-framerate".into(), format!("{rate:.6}")])
+}
+
+/// what went wrong opening a camera, in plain Vietnamese
+pub fn camera_error(lines: &[String]) -> String {
+    let all = lines.join("\n");
+    let has = |k: &str| all.to_lowercase().contains(&k.to_lowercase());
+    if has("not authorized") || has("permission") || has("Failed to create AV capture input device") || has("access denied") {
+        "Chưa được phép dùng Camera: Cài đặt hệ thống → Quyền riêng tư & Bảo mật → Camera → bật Haidangshow Mixer.".into()
+    } else if has("busy") || has("in use") {
+        "Camera đang bị app khác dùng (Zoom, FaceTime, Teams, OBS…). Tắt app đó, camera sẽ tự kết nối lại.".into()
+    } else if has("Selected framerate") || has("Selected video size") || has("Supported modes") {
+        "Camera không nhận chế độ hình này, đang thử chế độ khác…".into()
+    } else if has("No such file") || has("Invalid device index") || has("Could not find video device") {
+        "Không thấy camera (đã rút ra?). Cắm lại hoặc chọn camera khác.".into()
+    } else if has("Input/output error") {
+        "Không mở được camera. Kiểm tra quyền Camera (Cài đặt hệ thống → Quyền riêng tư → Camera), app khác có đang dùng camera không, hoặc cắm lại camera.".into()
+    } else {
+        lines.last().cloned().unwrap_or_else(|| "Camera không gửi hình".into())
     }
 }
 
@@ -146,5 +211,21 @@ mod tests {
         let d = parse_avfoundation_list(text);
         assert_eq!(d.cameras, vec![Device { id: "0".into(), name: "FaceTime HD Camera".into() }, Device { id: "1".into(), name: "MMM 15Plus Camera".into() }]);
         assert_eq!(d.screens, vec![Device { id: "2".into(), name: "Capture screen 0".into() }]);
+    }
+
+    #[test]
+    fn camera_modes() {
+        let lines: Vec<String> = "[avfoundation @ 0x1] Selected framerate (29.970030) is not supported by the device.\n[avfoundation @ 0x1] Supported modes:\n[avfoundation @ 0x1]   1920x1080@[1.000000 30.000000]fps\n[avfoundation @ 0x1]   1280x720@[1.000000 30.000000]fps\n[avfoundation @ 0x1]   640x480@[1.000000 30.000000]fps\n[avfoundation @ 0x1]   1552x1552@[1.000000 30.000000]fps\n0:none: Input/output error"
+            .lines()
+            .map(String::from)
+            .collect();
+        let modes = parse_camera_modes(&lines);
+        assert_eq!(modes.len(), 4);
+        assert_eq!(pick_camera_mode(&modes, 1280, 720, 30).unwrap(), vec!["-video_size", "1280x720", "-framerate", "30.000000"]);
+        // 60 fps asked: fastest mode near the size
+        assert_eq!(pick_camera_mode(&modes, 1280, 720, 60).unwrap()[1], "1280x720");
+        assert!(camera_error(&lines).contains("chế độ"));
+        assert!(camera_error(&["0:none: Input/output error".into()]).contains("quyền Camera"));
+        assert!(pick_camera_mode(&[], 1280, 720, 30).is_none());
     }
 }

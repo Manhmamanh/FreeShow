@@ -68,6 +68,12 @@ Ghi chú:
 Ô nguồn chia theo nhóm: 📷 Camera & màn hình · 📊 Trình chiếu · 🎬 Video & ảnh · 👤 Khách mời · 🎤 Âm thanh.
 - Chip lọc phía trên: bấm 1 nhóm để chỉ xem nhóm đó; bấm tên nhóm để thu gọn (còn 1 dòng nút).
 - Mọi ô cao bằng nhau: ◀ ▶ (trang), ⟳ ▲ ▼ (web), 🔁 Lặp nằm đè trên hình. Số 1–9 vẫn theo thứ tự thêm nguồn.
+- **▦ Theo nhóm / ▭ 1 hàng**: chế độ 1 hàng xếp mọi nguồn trên một dải ngang (cuộn ngang), ô to theo chiều cao còn trống. Chip lọc nhóm vẫn dùng được.
+
+## Camera
+- Lần đầu dùng, macOS hỏi quyền Camera → bấm **OK**. Nếu đã lỡ từ chối: ô camera hiện nút **🔓 Mở quyền Camera** → bật Haidangshow Mixer.
+- App tự dò chế độ camera hỗ trợ (cỡ hình + số khung/giây) khi chế độ mặc định bị từ chối, nên không còn lỗi `Input/output error`.
+- Camera đang bị app khác dùng (Zoom, FaceTime, Teams…) hoặc bị rút ra: ô báo lý do và **tự kết nối lại** khi camera rảnh / cắm lại.
 
 ## Thanh điều khiển dưới khung Program
 | Nút | Việc |
@@ -80,6 +86,9 @@ Ghi chú:
 | ✏ | **Công cụ trình chiếu** |
 | ⚙ | Cài đặt xuất hình |
 | ⏏ | **Xuất Program ra màn hình ngoài / máy chiếu**; ▼ để chọn màn hình, hiện số màn hình, NDI |
+
+## Cột chuyển cảnh (giữa Preview và Program)
+Nút to, giãn theo chiều cao màn hình: **CUT**, **AUTO** (đỏ khi đang chuyển), 5 kiểu chuyển cảnh (2 nút/hàng), thời gian nhanh 0.3 / 0.5 / 1 / 2 giây + thanh kéo ms, **FTB**, **T-BAR** dạng tay gạt rộng (kéo trái/phải), 4 nút PiP.
 
 ## Công cụ trình chiếu (✏)
 Vẽ / trỏ thẳng trên khung PROGRAM hoặc trên màn hình chiếu — khán giả, bản ghi và NDI đều thấy.
@@ -94,16 +103,21 @@ Vẽ / trỏ thẳng trên khung PROGRAM hoặc trên màn hình chiếu — kh�
 Thêm: **Bảng đen / Bảng trắng** che Program để giảng bài, ⟲ hoàn tác (Ctrl/⌘+Z), 🗑 xoá nét, Esc tắt công cụ. Phím công cụ chỉ chạy khi thanh ✏ đang mở.
 
 ## Lớp phủ (✨ ở chân trang hoặc dưới Program)
-Đè lên Program, máy chiếu, bản ghi và NDI. Mỗi thẻ có công tắc Hiện/Ẩn; màu nền/nhấn mặc định F88 (xanh đậm #003A70, cam #F37021), đổi được.
+Đè lên Program, máy chiếu, bản ghi và NDI. Mỗi thẻ có công tắc Hiện/Ẩn.
 | Thẻ | Có gì |
 |---|---|
-| 🕒 Giờ · Ngày · Âm lịch | Giờ (có/không giây), thứ + ngày dương, **âm lịch Việt Nam** (can chi, tháng nhuận), vị trí, **thời tiết** (Open-Meteo, miễn phí, tự cập nhật 15 phút) — chọn góc |
-| 🏆 Tỷ số | Tên + màu 2 đội, +/− điểm, hiệp/set, đổi bên, kèm đồng hồ trận |
-| 👤 Tên khách | Họ tên + chức danh, trượt vào góc dưới trái |
-| ⏱ Đồng hồ | Đếm ngược (1–30 phút hoặc mm:ss) / bấm giờ; đỏ khi sắp hết, nhấp nháy HẾT GIỜ; nhỏ ở góc hoặc to giữa màn hình |
-| 📰 Chữ chạy | Nhãn + nội dung chạy chân màn hình, chỉnh tốc độ |
-| 🖼 Logo | PNG trong suốt, góc, cỡ %, độ đậm |
+| 🏆 Tỷ số | **Tên giải**, tên + màu 2 đội, **logo 2 đội + logo giải**, +/− điểm, hiệp/set, đổi bên; **đồng hồ trận** riêng (đếm lên/đếm ngược, hiệp 45/20/12/10 phút, bù giờ "+3"); 2 kiểu bảng: **1 thanh** (trên giữa) hoặc **2 dòng** (góc màn hình) |
+| 👤 Tên khách | Họ tên + chức danh, trượt vào; màu riêng cho dòng chức danh |
+| 🕒 Giờ · Ngày · Âm lịch | Giờ (có/không giây), thứ + ngày dương, **âm lịch Việt Nam** (can chi, tháng nhuận), vị trí, **thời tiết** (Open-Meteo, miễn phí, tự cập nhật 15 phút) |
+| ⏱ Đồng hồ | Đếm ngược (1–30 phút hoặc mm:ss) / bấm giờ; đỏ khi sắp hết, nhấp nháy HẾT GIỜ; "Số thật to" |
+| 📰 Chữ chạy | Nhãn + nội dung, tốc độ, chạy ở **chân** hoặc **đỉnh** màn hình |
+| 🖼 Logo | PNG trong suốt, 9 vị trí + lệch %, cỡ %, độ đậm |
 | 📱 Điều khiển từ xa | Xem mục dưới |
+
+**🎨 Kiểu** (mở trong từng thẻ): font, cỡ (40–250%), màu chữ / nền / nhấn, độ đậm nền (0 = chỉ chữ, có bóng chữ), bo góc, đổ bóng, **9 vị trí** + lệch ngang/dọc theo %.
+- Font có sẵn, đủ dấu tiếng Việt: Be Vietnam Pro, Inter, Roboto Condensed (thể thao), Oswald (tiêu đề), Montserrat, Noto Serif; hoặc **Font từ file** .ttf/.otf.
+- **🎨 Mẫu nhanh**: F88 (xanh #003A70 · cam #F37021), Thể thao, Bản tin, Tối giản, Sang trọng — áp cho mọi lớp phủ một lần.
+- Lớp phủ chỉ vẽ lại khi có thay đổi (đồng hồ: 1 lần/giây); phần tĩnh được giữ sẵn nên chữ chạy chỉ tốn ~2 ms/khung 1080p.
 
 ## Điều khiển từ xa (điện thoại, Companion, Stream Deck, app tỷ số…)
 Lớp phủ → 📱 Điều khiển từ xa → bật. Quét **mã QR** bằng điện thoại cùng Wi-Fi/LAN → trang điều khiển: CUT/AUTO/FTB, chọn nguồn, đổi trang, tỷ số, đồng hồ, tên khách, chữ chạy, bật/tắt lớp phủ, laser/tiêu điểm.
@@ -115,8 +129,10 @@ http://IP:8090/api/cmd?k=MA&action=score&team=a&delta=1        +1 điểm đội
 http://IP:8090/api/cmd?k=MA&action=score_reset
 http://IP:8090/api/cmd?k=MA&action=show&item=score&on=toggle   item: logo|info|timer|score|lower|ticker|all; on: 1|0|toggle
 http://IP:8090/api/cmd?k=MA&action=lower&name=Nguyễn%20Văn%20A&title=Giám%20đốc
-http://IP:8090/api/cmd?k=MA&action=set&key=ticker.text&value=...  key: lower.name|lower.title|ticker.text|ticker.label|score.team_a|score.team_b|score.period|score.a|score.b|info.place|timer.label|timer.duration
+http://IP:8090/api/cmd?k=MA&action=set&key=ticker.text&value=...  key: lower.name|lower.title|ticker.text|ticker.label|score.team_a|score.team_b|score.period|score.league|score.added|score.a|score.b|info.place|timer.label|timer.duration
 http://IP:8090/api/cmd?k=MA&action=timer&op=toggle             op: start|pause|toggle|reset
+http://IP:8090/api/cmd?k=MA&action=match&op=toggle             đồng hồ trận; op: start|pause|toggle|reset
+http://IP:8090/api/cmd?k=MA&action=theme&name=sport            name: f88|sport|news|minimal|luxury
 http://IP:8090/api/cmd?k=MA&action=cut      (auto, ftb)
 http://IP:8090/api/cmd?k=MA&action=preview&n=2                 (program&n=2 = cắt thẳng)
 http://IP:8090/api/cmd?k=MA&action=page&delta=1

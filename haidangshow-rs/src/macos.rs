@@ -296,6 +296,111 @@ pub fn displays() -> Vec<DisplayInfo> {
     out
 }
 
+/// camera permission of the app (AVFoundation authorization status)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CameraAccess {
+    /// never asked: the first use shows the system prompt
+    NotAsked,
+    /// blocked by a profile / parental controls
+    Restricted,
+    Denied,
+    Allowed,
+}
+
+#[cfg(target_os = "macos")]
+mod av {
+    use std::ffi::{c_char, c_void};
+
+    #[link(name = "objc")]
+    extern "C" {
+        pub fn objc_getClass(name: *const c_char) -> *mut c_void;
+        pub fn sel_registerName(name: *const c_char) -> *mut c_void;
+        pub fn objc_msgSend();
+        pub static _NSConcreteGlobalBlock: [*const c_void; 32];
+    }
+
+    #[link(name = "AVFoundation", kind = "framework")]
+    extern "C" {
+        pub static AVMediaTypeVideo: *mut c_void;
+    }
+
+    /// a global Objective-C block (no captures) that ignores its BOOL argument
+    #[repr(C)]
+    pub struct Block {
+        pub isa: *const c_void,
+        pub flags: i32,
+        pub reserved: i32,
+        pub invoke: extern "C" fn(*mut Block, bool),
+        pub descriptor: *const Descriptor,
+    }
+    #[repr(C)]
+    pub struct Descriptor {
+        pub reserved: usize,
+        pub size: usize,
+    }
+    // SAFETY: the block is immutable and global
+    unsafe impl Sync for Block {}
+
+    pub extern "C" fn ignore(_b: *mut Block, _granted: bool) {}
+    pub static DESCRIPTOR: Descriptor = Descriptor { reserved: 0, size: std::mem::size_of::<Block>() };
+}
+
+#[cfg(target_os = "macos")]
+pub fn camera_access() -> CameraAccess {
+    use std::ffi::c_void;
+    // SAFETY: AVCaptureDevice +authorizationStatusForMediaType: takes an NSString and returns an NSInteger
+    let status = unsafe {
+        let class = av::objc_getClass(c"AVCaptureDevice".as_ptr());
+        if class.is_null() {
+            return CameraAccess::Allowed;
+        }
+        let sel = av::sel_registerName(c"authorizationStatusForMediaType:".as_ptr());
+        let f: extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> isize = std::mem::transmute(av::objc_msgSend as unsafe extern "C" fn());
+        f(class, sel, av::AVMediaTypeVideo)
+    };
+    match status {
+        0 => CameraAccess::NotAsked,
+        1 => CameraAccess::Restricted,
+        2 => CameraAccess::Denied,
+        _ => CameraAccess::Allowed,
+    }
+}
+
+/// show the system "allow camera" prompt (only does something while not asked yet)
+#[cfg(target_os = "macos")]
+pub fn ask_camera_access() {
+    use std::ffi::c_void;
+    static BLOCK: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    // SAFETY: a global block (flags BLOCK_IS_GLOBAL) living for the whole program is a valid completion handler
+    unsafe {
+        let block = *BLOCK.get_or_init(|| {
+            let b = Box::new(av::Block { isa: std::ptr::addr_of!(av::_NSConcreteGlobalBlock) as *const c_void, flags: 1 << 28, reserved: 0, invoke: av::ignore, descriptor: &av::DESCRIPTOR });
+            Box::into_raw(b) as usize
+        });
+        let class = av::objc_getClass(c"AVCaptureDevice".as_ptr());
+        if class.is_null() {
+            return;
+        }
+        let sel = av::sel_registerName(c"requestAccessForMediaType:completionHandler:".as_ptr());
+        let f: extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *mut c_void) = std::mem::transmute(av::objc_msgSend as unsafe extern "C" fn());
+        f(class, sel, av::AVMediaTypeVideo, block as *mut c_void);
+    }
+}
+
+/// open System Settings → Privacy & Security → Camera
+pub fn open_camera_privacy() {
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("open").arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Camera").spawn();
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn camera_access() -> CameraAccess {
+    CameraAccess::Allowed
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn ask_camera_access() {}
+
 #[cfg(not(target_os = "macos"))]
 pub fn list_windows() -> Vec<WindowInfo> {
     vec![]

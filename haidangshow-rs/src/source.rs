@@ -15,6 +15,8 @@ use std::sync::{Arc, Mutex};
 pub enum PixelFormat {
     I420,
     Rgba,
+    /// RGBA with premultiplied alpha (overlay graphics); un-premultiplied on the GPU
+    RgbaPremul,
 }
 
 #[derive(Clone, Debug)]
@@ -55,6 +57,8 @@ struct Shared {
     error: Mutex<Option<String>>,
     stop: AtomicBool,
     frames: AtomicU64,
+    /// FFmpeg process of a self-restarting source (camera)
+    process: Mutex<Option<Child>>,
 }
 
 /// A running source. Dropping it stops FFmpeg.
@@ -100,6 +104,9 @@ impl Source {
     /// camera, screen, video file or test pattern through FFmpeg, scaled/padded to `w`x`h`.
     /// For video files with sound, the sound goes to `audio`.
     pub fn ffmpeg(kind: InputKind, source: &str, w: u32, h: u32, fps: u32, audio: Option<Arc<Channel>>) -> Result<Self, String> {
+        if kind == InputKind::Camera {
+            return Self::camera(source, w, h, fps);
+        }
         let mut cmd = ffmpeg::command().ok_or("Chưa có FFmpeg")?;
         // -y: the named pipe already exists
         cmd.arg("-y").args(ffmpeg::capture_input_args(kind, source, w, h, fps));
@@ -156,6 +163,17 @@ impl Source {
         Ok(Self { shared, child: Some(child), fifo, width: w, height: h })
     }
 
+    /// camera through FFmpeg, kept alive by a thread: asks for the camera permission, picks a mode the
+    /// camera supports when the default one is refused, reconnects when the camera comes back
+    fn camera(source: &str, w: u32, h: u32, fps: u32) -> Result<Self, String> {
+        ffmpeg::ffmpeg_path().ok_or("Chưa có FFmpeg")?;
+        let shared = Arc::new(Shared::default());
+        let s = shared.clone();
+        let source = source.to_string();
+        std::thread::Builder::new().name("camera".into()).spawn(move || camera_loop(&source, w, h, fps, &s)).map_err(|e| e.to_string())?;
+        Ok(Self { shared, child: None, fifo: None, width: w, height: h })
+    }
+
     /// picture fed from elsewhere (remote guests): frames of exactly `w`x`h` I420 go in through the pusher
     pub fn pushed(w: u32, h: u32) -> (Self, FramePusher) {
         let shared = Arc::new(Shared::default());
@@ -201,6 +219,14 @@ impl FramePusher {
         let seq = self.shared.frames.fetch_add(1, Ordering::Relaxed) + 1;
         let frame = Frame { width: self.width, height: self.height, format: PixelFormat::I420, data: Arc::new(data), seq };
         self.shared.taps.lock().unwrap().retain(|tx| !matches!(tx.try_send(frame.clone()), Err(crossbeam_channel::TrySendError::Disconnected(_))));
+        *self.shared.latest.lock().unwrap() = Some(frame);
+    }
+
+    /// premultiplied RGBA of exactly `width`x`height` (overlay graphics)
+    pub fn push_rgba_premul(&self, data: Vec<u8>) {
+        debug_assert_eq!(data.len(), (self.width * self.height * 4) as usize);
+        let seq = self.shared.frames.fetch_add(1, Ordering::Relaxed) + 1;
+        let frame = Frame { width: self.width, height: self.height, format: PixelFormat::RgbaPremul, data: Arc::new(data), seq };
         *self.shared.latest.lock().unwrap() = Some(frame);
     }
 
@@ -270,9 +296,103 @@ fn read_pcm<R: Read>(reader: std::io::Result<R>, channel: Arc<Channel>, shared: 
     }
 }
 
+fn camera_loop(source: &str, w: u32, h: u32, fps: u32, s: &Arc<Shared>) {
+    use crate::macos::CameraAccess;
+    let set_error = |e: Option<String>| *s.error.lock().unwrap() = e;
+    let mut mode: Option<Vec<String>> = None;
+    let mut failures = 0u32;
+    let mut asked = false;
+    while !s.stop.load(Ordering::Relaxed) {
+        if cfg!(target_os = "macos") {
+            match crate::macos::camera_access() {
+                CameraAccess::Allowed => {}
+                CameraAccess::NotAsked => {
+                    if !asked {
+                        asked = true;
+                        crate::macos::ask_camera_access();
+                    }
+                    set_error(Some("Đang chờ cho phép dùng Camera — bấm \"OK\" ở hộp thoại của macOS.".into()));
+                    std::thread::sleep(std::time::Duration::from_millis(700));
+                    continue;
+                }
+                CameraAccess::Denied | CameraAccess::Restricted => {
+                    set_error(Some("Chưa được phép dùng Camera: Cài đặt hệ thống → Quyền riêng tư & Bảo mật → Camera → bật Haidangshow Mixer.".into()));
+                    std::thread::sleep(std::time::Duration::from_secs(2));
+                    continue;
+                }
+            }
+        }
+        let Some(mut cmd) = ffmpeg::command() else { return set_error(Some("Chưa có FFmpeg".into())) };
+        let input = if cfg!(target_os = "macos") { ffmpeg::camera_input_args(source, mode.as_deref(), fps) } else { ffmpeg::capture_input_args(InputKind::Camera, source, w, h, fps) };
+        let filter = format!("scale={w}:{h}:force_original_aspect_ratio=decrease:flags=fast_bilinear,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,fps={fps},format=yuv420p");
+        cmd.arg("-y").args(&input).args(["-map", "0:v:0", "-vf", &filter, "-f", "rawvideo", "pipe:1"]);
+        let mut child = match cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn() {
+            Ok(c) => c,
+            Err(e) => return set_error(Some(format!("Không chạy được FFmpeg: {e}"))),
+        };
+        let lines = Arc::new(Mutex::new(Vec::<String>::new()));
+        let stderr = child.stderr.take().unwrap();
+        let l = lines.clone();
+        let reader = std::thread::spawn(move || {
+            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                log::warn!("ffmpeg camera: {line}");
+                let mut l = l.lock().unwrap();
+                l.push(line);
+                if l.len() > 60 {
+                    l.remove(0);
+                }
+            }
+        });
+        let mut stdout = child.stdout.take().unwrap();
+        *s.process.lock().unwrap() = Some(child);
+        let size = i420_size(w, h);
+        let mut got = 0u64;
+        loop {
+            let mut buf = vec![0u8; size];
+            if stdout.read_exact(&mut buf).is_err() || s.stop.load(Ordering::Relaxed) {
+                break;
+            }
+            if got == 0 {
+                set_error(None);
+                failures = 0;
+            }
+            got += 1;
+            let seq = s.frames.fetch_add(1, Ordering::Relaxed) + 1;
+            let frame = Frame { width: w, height: h, format: PixelFormat::I420, data: Arc::new(buf), seq };
+            s.taps.lock().unwrap().retain(|tx| !matches!(tx.try_send(frame.clone()), Err(crossbeam_channel::TrySendError::Disconnected(_))));
+            *s.latest.lock().unwrap() = Some(frame);
+        }
+        if let Some(mut c) = s.process.lock().unwrap().take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+        let _ = reader.join();
+        if s.stop.load(Ordering::Relaxed) {
+            break;
+        }
+        let lines = lines.lock().unwrap().clone();
+        // the default mode was refused: use one from the camera's own list right away
+        if got == 0 && mode.is_none() {
+            if let Some(m) = ffmpeg::pick_camera_mode(&ffmpeg::parse_camera_modes(&lines), w, h, fps) {
+                log::info!("camera {source}: using {m:?}");
+                mode = Some(m);
+                continue;
+            }
+        }
+        failures += 1;
+        set_error(Some(ffmpeg::camera_error(&lines)));
+        // keep trying (camera busy in another app, unplugged): slower and slower, at most every 5 s
+        std::thread::sleep(std::time::Duration::from_millis((500 * failures as u64).min(5000)));
+    }
+}
+
 impl Drop for Source {
     fn drop(&mut self) {
         self.shared.stop.store(true, Ordering::Relaxed);
+        if let Some(mut child) = self.shared.process.lock().unwrap().take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
         if let Some(mut child) = self.child.take() {
             let _ = child.kill();
             let _ = child.wait();
@@ -387,4 +507,16 @@ mod tests {
         assert_eq!((f.width, f.height, f.format, f.data.len()), (4, 2, PixelFormat::Rgba, 32));
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    #[test]
+    fn missing_camera_reports_and_retries() {
+        if ffmpeg::ffmpeg_path().is_none() {
+            return;
+        }
+        let src = Source::ffmpeg(InputKind::Camera, "/dev/video-missing", 320, 180, 25, None).unwrap();
+        assert!(wait_for(|| src.error().is_some(), 10), "no error");
+        assert!(src.error().unwrap().contains("camera"), "{:?}", src.error());
+        drop(src);
+    }
+
 }

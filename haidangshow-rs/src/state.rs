@@ -225,6 +225,8 @@ pub struct Settings {
     pub ui_scale: f32,
     /// width of a source tile in points
     pub tile_width: f32,
+    /// all sources on one scrolling row (else grouped by kind)
+    pub tiles_one_row: bool,
     /// LAN remote control (phone, Companion, Stream Deck…)
     pub remote_enabled: bool,
     pub remote_port: u16,
@@ -246,6 +248,7 @@ impl Default for Settings {
             ndi_name: "Haidangshow Program".into(),
             ui_scale: 1.0,
             tile_width: 210.0,
+            tiles_one_row: false,
             remote_enabled: false,
             remote_port: 8090,
             remote_key: String::new(),

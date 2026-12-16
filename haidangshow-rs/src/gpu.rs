@@ -70,6 +70,8 @@ pub struct Shared {
     pub views: Mutex<Views>,
     pub stats: Mutex<Stats>,
     stop: AtomicBool,
+    /// called after every composed frame (the window redraws in step with the program)
+    pub on_frame: Mutex<Option<Box<dyn Fn() + Send>>>,
 }
 
 struct GpuSource {
@@ -161,7 +163,7 @@ fn write_plane(queue: &wgpu::Queue, t: &wgpu::Texture, data: &[u8], w: u32, h: u
 fn fx_uniform(format: PixelFormat, fx: &Fx, lut_size: Option<u32>) -> FxUniform {
     let c = &fx.chroma;
     FxUniform {
-        mode: [if format == PixelFormat::I420 { 0 } else { 1 }, c.enabled as u32, lut_size.is_some() as u32, 0],
+        mode: [match format { PixelFormat::I420 => 0, PixelFormat::Rgba => 1, PixelFormat::RgbaPremul => 2 }, c.enabled as u32, lut_size.is_some() as u32, 0],
         key: [c.color[0], c.color[1], c.color[2], 1.0],
         keyp: [c.similarity, c.smoothness, c.spill, fx.lut_intensity],
         c1: [fx.brightness, fx.contrast, fx.saturation, fx.gamma],
@@ -335,7 +337,7 @@ impl Compositor {
                 texture(&self.device, "u", w / 2, h / 2, wgpu::TextureFormat::R8Unorm, usage, &[]),
                 texture(&self.device, "v", w / 2, h / 2, wgpu::TextureFormat::R8Unorm, usage, &[]),
             ],
-            PixelFormat::Rgba => vec![texture(&self.device, "rgba", w, h, RGBA, usage, &[])],
+            PixelFormat::Rgba | PixelFormat::RgbaPremul => vec![texture(&self.device, "rgba", w, h, RGBA, usage, &[])],
         };
         let target = texture(&self.device, "source", w, h, RGBA, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC, &[RGBA_SRGB]);
         let uniform = self.device.create_buffer(&wgpu::BufferDescriptor { label: Some("fx"), size: std::mem::size_of::<FxUniform>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
@@ -356,7 +358,7 @@ impl Compositor {
         let lut = lut_path.and_then(|p| self.lut(p)).map(|(v, _)| v).unwrap_or_else(|| self.identity_lut.clone());
         let (y, u, v, rgba) = match format {
             PixelFormat::I420 => (&views[0], &views[1], &views[2], &self.dummy_rgba),
-            PixelFormat::Rgba => (&self.dummy_r8, &self.dummy_r8, &self.dummy_r8, &views[0]),
+            PixelFormat::Rgba | PixelFormat::RgbaPremul => (&self.dummy_r8, &self.dummy_r8, &self.dummy_r8, &views[0]),
         };
         self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("convert"),
@@ -416,7 +418,7 @@ impl Compositor {
                         write_plane(&self.queue, &g.planes[1], &frame.data[ys..ys + cs], w / 2, h / 2, 1);
                         write_plane(&self.queue, &g.planes[2], &frame.data[ys + cs..ys + 2 * cs], w / 2, h / 2, 1);
                     }
-                    PixelFormat::Rgba => write_plane(&self.queue, &g.planes[0], &frame.data, w, h, 4),
+                    PixelFormat::Rgba | PixelFormat::RgbaPremul => write_plane(&self.queue, &g.planes[0], &frame.data, w, h, 4),
                 }
                 g.seq = frame.seq;
                 self.uploads += 1;
@@ -599,6 +601,9 @@ impl Compositor {
                 while !shared.stop.load(Ordering::Relaxed) {
                     let fps = shared.plan.lock().unwrap().fps.clamp(10, 60);
                     c.tick();
+                    if let Some(f) = shared.on_frame.lock().unwrap().as_ref() {
+                        f();
+                    }
                     if second.elapsed() >= Duration::from_secs(1) {
                         shared.stats.lock().unwrap().uploads_per_sec = c.uploads as f32 / second.elapsed().as_secs_f32();
                         c.uploads = 0;

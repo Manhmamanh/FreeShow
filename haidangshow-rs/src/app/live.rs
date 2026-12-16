@@ -4,7 +4,7 @@
 
 use super::{App, Dock, ACCENT, BG, BORDER, MUTED, PANEL, PANEL2, PGM, PVW, TEXT, WARN};
 use crate::gpu::now_secs;
-use crate::overlay::{self, Board, Corner, Ink, InkStroke, OverlayRenderer, Scene, TimerMode, TimerRun, Tool, Weather, OVERLAY_ID};
+use crate::overlay::{self, Board, Corner, Ink, InkStroke, OverlayRenderer, Scene, ScoreLayout, Style, Theme, TimerMode, TimerRun, Tool, Weather, OVERLAY_ID};
 use crate::remote::{self, Command, Remote};
 use crate::state::{InputKind, TransitionKind};
 use eframe::egui::{self, Color32, RichText, Sense, Stroke, StrokeKind};
@@ -33,6 +33,8 @@ pub(super) struct WeatherSlot {
 pub(super) struct Live {
     overlay: Option<OverlayRenderer>,
     pub(super) timer: TimerRun,
+    /// match clock of the scoreboard
+    pub(super) match_clock: TimerRun,
     weather: Arc<Mutex<WeatherSlot>>,
     pub(super) ink: Ink,
     ink_color: [u8; 3],
@@ -59,6 +61,7 @@ impl Default for Live {
         Self {
             overlay: None,
             timer: TimerRun::default(),
+            match_clock: TimerRun::default(),
             weather: Arc::default(),
             ink: Ink::default(),
             ink_color: INK_COLORS[0].0,
@@ -89,6 +92,8 @@ fn set_key(o: &mut overlay::Overlays, timer: &mut TimerRun, key: &str, value: &s
         "score.team_a" => o.score.team_a = v,
         "score.team_b" => o.score.team_b = v,
         "score.period" => o.score.period = v,
+        "score.league" => o.score.league = v,
+        "score.added" => o.score.added = v,
         "score.a" => o.score.score_a = value.trim().parse().unwrap_or(o.score.score_a),
         "score.b" => o.score.score_b = value.trim().parse().unwrap_or(o.score.score_b),
         "info.place" => o.info.place = v,
@@ -148,10 +153,105 @@ fn switch(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
     resp
 }
 
-fn corner_combo(ui: &mut egui::Ui, id: &str, c: &mut Corner) {
-    egui::ComboBox::from_id_salt(id).width(110.0).selected_text(c.label()).show_ui(ui, |ui| {
-        for k in Corner::ALL {
-            ui.selectable_value(c, k, k.label());
+/// 3 x 3 grid of positions
+fn corner_grid(ui: &mut egui::Ui, c: &mut Corner) {
+    egui::Grid::new(ui.next_auto_id()).spacing(egui::vec2(2.0, 2.0)).show(ui, |ui| {
+        for (n, k) in Corner::GRID.into_iter().enumerate() {
+            let sel = *c == k;
+            let b = egui::Button::new(RichText::new(k.arrow()).size(13.0).color(if sel { Color32::WHITE } else { TEXT })).fill(if sel { ACCENT } else { BG }).min_size(egui::vec2(24.0, 20.0)).corner_radius(4);
+            if ui.add(b).on_hover_text(k.label()).clicked() {
+                *c = k;
+            }
+            if n % 3 == 2 {
+                ui.end_row();
+            }
+        }
+    });
+}
+
+/// fine position: nudge in % of the picture
+fn nudge(ui: &mut egui::Ui, dx: &mut f32, dy: &mut f32) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("↔").color(MUTED));
+        ui.add(egui::DragValue::new(dx).range(-50.0..=50.0).speed(0.2).suffix("%")).on_hover_text("Lệch ngang (kéo hoặc gõ số)");
+    });
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("↕").color(MUTED));
+        ui.add(egui::DragValue::new(dy).range(-50.0..=50.0).speed(0.2).suffix("%")).on_hover_text("Lệch dọc");
+    });
+    if (*dx != 0.0 || *dy != 0.0) && ui.small_button("⟲ Về chỗ").clicked() {
+        *dx = 0.0;
+        *dy = 0.0;
+    }
+}
+
+/// file path with a "Chọn…" button (picture files)
+fn file_row(ui: &mut egui::Ui, hint: &str, path: &mut String) {
+    ui.horizontal(|ui| {
+        #[cfg(target_os = "macos")]
+        if ui.button("📁 Chọn…").clicked() {
+            if let Some(f) = rfd::FileDialog::new().add_filter("Ảnh", &["png", "jpg", "jpeg", "webp"]).pick_file() {
+                *path = f.to_string_lossy().to_string();
+            }
+        }
+        ui.add(egui::TextEdit::singleline(path).hint_text(hint).desired_width(f32::INFINITY));
+    });
+    if !path.trim().is_empty() && !std::path::Path::new(path.trim()).exists() {
+        ui.label(RichText::new("Không thấy file").small().color(WARN));
+    }
+}
+
+/// font, size, colours, background, position of an element
+fn style_editor(ui: &mut egui::Ui, id: &str, st: &mut Style, positioned: bool) {
+    egui::CollapsingHeader::new(RichText::new("🎨 Kiểu: font, cỡ, màu, vị trí").color(ACCENT.gamma_multiply(1.3))).id_salt(("style", id)).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Font").small().color(MUTED));
+            egui::ComboBox::from_id_salt(("font", id)).width(170.0).selected_text(overlay::font_name(&st.font)).show_ui(ui, |ui| {
+                for (f, name) in overlay::FONTS {
+                    ui.selectable_value(&mut st.font, f.to_string(), name);
+                }
+                #[cfg(target_os = "macos")]
+                if ui.button("📁 Font từ file (.ttf/.otf)…").clicked() {
+                    if let Some(f) = rfd::FileDialog::new().add_filter("Font", &["ttf", "otf"]).pick_file() {
+                        st.font = f.to_string_lossy().to_string();
+                    }
+                }
+            });
+        });
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Cỡ").small().color(MUTED));
+            let mut pct = st.scale * 100.0;
+            if ui.add(egui::Slider::new(&mut pct, 40.0..=250.0).suffix("%").step_by(5.0)).changed() {
+                st.scale = pct / 100.0;
+            }
+        });
+        ui.horizontal(|ui| {
+            color_button(ui, &mut st.text);
+            ui.label(RichText::new("Chữ").small().color(MUTED));
+            color_button(ui, &mut st.bg);
+            ui.label(RichText::new("Nền").small().color(MUTED));
+            color_button(ui, &mut st.accent);
+            ui.label(RichText::new("Nhấn").small().color(MUTED));
+        });
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Nền đậm").small().color(MUTED));
+            ui.add(egui::Slider::new(&mut st.bg_opacity, 0.0..=1.0).show_value(false)).on_hover_text("Kéo về 0 = chỉ có chữ (không nền)");
+            ui.label(RichText::new(format!("{:.0}%", st.bg_opacity * 100.0)).small());
+        });
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Bo góc").small().color(MUTED));
+            ui.add(egui::Slider::new(&mut st.radius, 0.0..=40.0).show_value(false));
+            ui.checkbox(&mut st.shadow, "Đổ bóng");
+        });
+        if positioned {
+            ui.label(RichText::new("Vị trí").small().color(MUTED));
+            ui.horizontal(|ui| {
+                corner_grid(ui, &mut st.corner);
+                ui.vertical(|ui| nudge(ui, &mut st.dx, &mut st.dy));
+            });
+        }
+        if ui.small_button("⟲ Kiểu mặc định").clicked() {
+            *st = Style { corner: st.corner, ..Style::default() };
         }
     });
 }
@@ -171,7 +271,7 @@ fn color_button(ui: &mut egui::Ui, c: &mut [u8; 3]) {
 fn card(ui: &mut egui::Ui, title: &str, on: Option<&mut bool>, body: impl FnOnce(&mut egui::Ui)) {
     let active = on.as_ref().is_some_and(|b| **b);
     egui::Frame::new().fill(PANEL2).stroke(Stroke::new(1.0_f32, if active { ACCENT } else { BORDER })).corner_radius(8).inner_margin(10).show(ui, |ui| {
-        ui.set_width(238.0);
+        ui.set_width(262.0);
         ui.vertical(|ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(title).strong().color(Color32::WHITE));
@@ -192,9 +292,9 @@ impl App {
 
     /// overlay renderer, weather, remote control, laser trail
     pub(super) fn sync_live(&mut self) {
-        let (w, h) = (self.state.settings.width.min(1920), self.state.settings.height.min(1080));
-        if self.live.overlay.as_ref().is_none_or(|o| (o.width, o.height) != (w, h)) {
-            let r = OverlayRenderer::start(w, h);
+        let (w, h, fps) = (self.state.settings.width.min(1920), self.state.settings.height.min(1080), self.state.settings.fps);
+        if self.live.overlay.as_ref().is_none_or(|o| (o.width, o.height, o.fps) != (w, h, fps)) {
+            let r = OverlayRenderer::start(w, h, fps);
             self.shared.sources.lock().unwrap().insert(OVERLAY_ID, r.source.clone());
             self.live.overlay = Some(r);
         }
@@ -267,7 +367,7 @@ impl App {
             }
         }
 
-        let scene = Scene { overlays: self.state.overlays.clone(), timer: self.live.timer, weather, ink: self.live.ink.clone() };
+        let scene = Scene { overlays: self.state.overlays.clone(), timer: self.live.timer, match_clock: self.live.match_clock, weather, ink: self.live.ink.clone() };
         if let Some(o) = self.live.overlay.as_mut() {
             o.update(&scene);
         }
@@ -290,6 +390,8 @@ impl App {
             "preview": self.state.preview,
             "timer": timer,
             "timer_running": self.live.timer.running(),
+            "match_clock": self.live.match_clock.match_display(&self.state.overlays.score, now_secs()),
+            "match_running": self.live.match_clock.running(),
             "locked": self.live.locked,
         })
         .to_string()
@@ -340,6 +442,18 @@ impl App {
                     o.lower.title = t.to_string();
                 }
                 o.lower.enabled = c.get("on") != Some("0");
+            }
+            "match" => match c.get("op").unwrap_or("toggle") {
+                "start" => self.live.match_clock.start(),
+                "pause" | "stop" => self.live.match_clock.pause(),
+                "reset" => self.live.match_clock.reset(),
+                _ => self.live.match_clock.toggle(),
+            },
+            "theme" => {
+                let n = c.get("name").unwrap_or("");
+                if let Some(t) = Theme::ALL.into_iter().find(|t| format!("{t:?}").eq_ignore_ascii_case(n)) {
+                    self.state.overlays.apply_theme(t);
+                }
             }
             "timer" => match c.get("op").unwrap_or("toggle") {
                 "start" => self.live.timer.start(),
@@ -508,6 +622,30 @@ impl App {
         }
     }
 
+    /// the stroke being drawn, painted at once over the picture (the program copy arrives a frame later)
+    pub(super) fn ink_echo(&self, painter: &egui::Painter, pic: egui::Rect) {
+        if !self.live.stroking {
+            return;
+        }
+        let Some(st) = self.live.ink.strokes.last() else { return };
+        let k = pic.height() / 1080.0;
+        let (alpha, width) = match st.tool {
+            Tool::Highlighter => (0.38, st.width * 3.2),
+            Tool::Chalk => (0.75, st.width * 0.75),
+            _ => (1.0, st.width),
+        };
+        let color = Color32::from_rgba_unmultiplied(st.color[0], st.color[1], st.color[2], (alpha * 255.0) as u8);
+        let pts: Vec<egui::Pos2> = st.points.iter().map(|p| pic.min + egui::vec2(p[0] * pic.width(), p[1] * pic.height())).collect();
+        let w = (width * k).max(1.0);
+        if st.tool != Tool::Highlighter && w > 2.5 {
+            // round joints
+            for p in &pts {
+                painter.circle_filled(*p, w / 2.0, color);
+            }
+        }
+        painter.add(egui::Shape::line(pts, Stroke::new(w, color)));
+    }
+
     // ------------------------------------------------------------ program toolbar
 
     fn icon_button(ui: &mut egui::Ui, text: &str, active: bool, enabled: bool, tip: &str) -> egui::Response {
@@ -674,7 +812,7 @@ impl App {
     pub(super) fn overlay_dock(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.label(RichText::new("LỚP PHỦ").strong().color(Color32::WHITE));
-            ui.label(RichText::new("hiện đè lên Program, máy chiếu, bản ghi và NDI").small().color(MUTED));
+            ui.label(RichText::new("hiện đè lên Program, máy chiếu, bản ghi và NDI · mở \"🎨 Kiểu\" trong từng thẻ để chỉnh font, cỡ, màu, vị trí").small().color(MUTED));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("Ẩn tất cả").clicked() {
                     let o = &mut self.state.overlays;
@@ -684,19 +822,23 @@ impl App {
                         }
                     }
                 }
-                let o = &mut self.state.overlays;
-                color_button(ui, &mut o.accent);
-                ui.label(RichText::new("Nhấn").small().color(MUTED));
-                color_button(ui, &mut o.panel);
-                ui.label(RichText::new("Màu nền").small().color(MUTED));
+                ui.menu_button("🎨 Mẫu nhanh ▾", |ui| {
+                    ui.label(RichText::new("Áp màu + font cho tất cả lớp phủ").small().color(MUTED));
+                    for t in Theme::ALL {
+                        if ui.button(t.label()).clicked() {
+                            self.state.overlays.apply_theme(t);
+                            ui.close_menu();
+                        }
+                    }
+                });
             });
         });
         ui.add_space(4.0);
-        egui::ScrollArea::horizontal().auto_shrink([false, true]).show(ui, |ui| {
+        egui::ScrollArea::both().auto_shrink([false, true]).min_scrolled_height(420.0).show(ui, |ui| {
             ui.horizontal_top(|ui| {
-                self.card_info(ui);
                 self.card_score(ui);
                 self.card_lower(ui);
+                self.card_info(ui);
                 self.card_timer(ui);
                 self.card_ticker(ui);
                 self.card_logo(ui);
@@ -728,57 +870,115 @@ impl App {
             ui.label(RichText::new(format!("Hôm nay: {} · âm lịch {}", crate::lunar::weekday_name(t.day, t.month, t.year), crate::lunar::describe(t.day, t.month, t.year, true))).small().color(MUTED));
             ui.horizontal(|ui| {
                 ui.checkbox(&mut i.location, "Vị trí");
-                ui.add(egui::TextEdit::singleline(&mut i.place).hint_text("vd: PGD Cầu Giấy, Hà Nội").desired_width(150.0));
+                ui.add(egui::TextEdit::singleline(&mut i.place).hint_text("vd: PGD Cầu Giấy, Hà Nội").desired_width(f32::INFINITY));
             });
             ui.horizontal(|ui| {
                 ui.checkbox(&mut i.weather, "Thời tiết");
-                ui.add(egui::TextEdit::singleline(&mut i.weather_city).hint_text("thành phố (mặc định = vị trí)").desired_width(140.0));
+                ui.add(egui::TextEdit::singleline(&mut i.weather_city).hint_text("thành phố (mặc định = vị trí)").desired_width(f32::INFINITY));
             });
             if i.weather {
                 if let Some((t, c)) = &weather {
                     ui.label(RichText::new(t).small().color(*c));
                 }
             }
-            ui.horizontal(|ui| {
-                ui.label("Góc:");
-                corner_combo(ui, "info-corner", &mut i.corner);
-            });
+            style_editor(ui, "info", &mut i.style, true);
         });
         i.enabled = on;
     }
 
     fn card_score(&mut self, ui: &mut egui::Ui) {
+        let now = now_secs();
+        let clock_text = self.live.match_clock.match_display(&self.state.overlays.score, now);
+        let clock_running = self.live.match_clock.running();
+        let mut clock_op = None;
         let s = &mut self.state.overlays.score;
         let mut on = s.enabled;
         card(ui, "🏆 Tỷ số trận đấu", Some(&mut on), |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Giải").small().color(MUTED));
+                ui.add(egui::TextEdit::singleline(&mut s.league).hint_text("vd: V-League 2026 · Vòng 5").desired_width(f32::INFINITY));
+            });
             for (name, score, color) in [(&mut s.team_a, &mut s.score_a, &mut s.color_a), (&mut s.team_b, &mut s.score_b, &mut s.color_b)] {
                 ui.horizontal(|ui| {
                     color_button(ui, color);
-                    ui.add(egui::TextEdit::singleline(name).desired_width(78.0));
-                    if ui.add(egui::Button::new(RichText::new("−").strong()).min_size(egui::vec2(26.0, 24.0))).clicked() {
+                    ui.add(egui::TextEdit::singleline(name).desired_width(96.0));
+                    if ui.add(egui::Button::new(RichText::new("−").strong()).min_size(egui::vec2(28.0, 26.0))).clicked() {
                         *score = (*score - 1).max(0);
                     }
-                    ui.label(RichText::new(score.to_string()).size(20.0).strong().color(Color32::WHITE));
-                    if ui.add(egui::Button::new(RichText::new("+").strong().color(Color32::WHITE)).fill(ACCENT).min_size(egui::vec2(30.0, 24.0))).clicked() {
+                    ui.label(RichText::new(score.to_string()).size(22.0).strong().color(Color32::WHITE));
+                    if ui.add(egui::Button::new(RichText::new("+").size(16.0).strong().color(Color32::WHITE)).fill(ACCENT).min_size(egui::vec2(36.0, 26.0))).clicked() {
                         *score += 1;
                     }
                 });
             }
             ui.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut s.period).hint_text("Hiệp 1 / Set 2").desired_width(90.0));
-                if ui.button("0 : 0").clicked() {
+                ui.add(egui::TextEdit::singleline(&mut s.period).hint_text("Hiệp 1 / Set 2").desired_width(80.0));
+                if ui.button("0 : 0").on_hover_text("Về 0 - 0").clicked() {
                     s.score_a = 0;
                     s.score_b = 0;
                 }
-                if ui.button("↔").on_hover_text("Đổi bên").clicked() {
+                if ui.button("⇆ Đổi bên").clicked() {
                     std::mem::swap(&mut s.team_a, &mut s.team_b);
                     std::mem::swap(&mut s.score_a, &mut s.score_b);
                     std::mem::swap(&mut s.color_a, &mut s.color_b);
+                    std::mem::swap(&mut s.logo_a, &mut s.logo_b);
                 }
             });
-            ui.checkbox(&mut s.clock, "Hiện đồng hồ trận (dùng thẻ Đồng hồ)");
+            ui.separator();
+            // match clock
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut s.clock, "Đồng hồ trận");
+                ui.label(RichText::new(&clock_text).size(18.0).strong().color(if clock_running { PVW } else { Color32::WHITE }));
+            });
+            ui.horizontal(|ui| {
+                if ui.add(egui::Button::new(RichText::new(if clock_running { "⏸ Dừng" } else { "▶ Chạy" }).color(Color32::WHITE)).fill(if clock_running { PGM } else { ACCENT })).clicked() {
+                    clock_op = Some("toggle");
+                    s.clock = true;
+                }
+                if ui.button("⟲ Về 0").clicked() {
+                    clock_op = Some("reset");
+                }
+                ui.selectable_value(&mut s.clock_mode, TimerMode::Up, "Đếm lên");
+                ui.selectable_value(&mut s.clock_mode, TimerMode::Down, "Đếm ngược");
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("Hiệp").small().color(MUTED));
+                for m in [45u32, 20, 12, 10] {
+                    if ui.selectable_label(s.half_s == m * 60, format!("{m}p")).on_hover_text("Độ dài 1 hiệp (dùng khi đếm ngược)").clicked() {
+                        s.half_s = m * 60;
+                    }
+                }
+                ui.label(RichText::new("Bù giờ").small().color(MUTED));
+                ui.add(egui::TextEdit::singleline(&mut s.added).hint_text("+3").desired_width(34.0));
+            });
+            egui::CollapsingHeader::new(RichText::new("🖼 Logo đội & giải").small()).id_salt("score-logos").show(ui, |ui| {
+                file_row(ui, "Logo đội A", &mut s.logo_a);
+                file_row(ui, "Logo đội B", &mut s.logo_b);
+                file_row(ui, "Logo giải", &mut s.league_logo);
+            });
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Kiểu bảng").small().color(MUTED));
+                if ui.selectable_label(s.layout == ScoreLayout::Bar, "▬ 1 thanh").clicked() {
+                    s.layout = ScoreLayout::Bar;
+                    if s.style.corner != Corner::TopCenter && s.style.corner.v() == 0.0 {
+                        s.style.corner = Corner::TopCenter;
+                    }
+                }
+                if ui.selectable_label(s.layout == ScoreLayout::Stacked, "☰ 2 dòng").clicked() {
+                    s.layout = ScoreLayout::Stacked;
+                    if s.style.corner == Corner::TopCenter {
+                        s.style.corner = Corner::TopLeft;
+                    }
+                }
+            });
+            style_editor(ui, "score", &mut s.style, true);
         });
         s.enabled = on;
+        match clock_op {
+            Some("toggle") => self.live.match_clock.toggle(),
+            Some("reset") => self.live.match_clock.reset(),
+            _ => {}
+        }
     }
 
     fn card_lower(&mut self, ui: &mut egui::Ui) {
@@ -787,7 +987,14 @@ impl App {
         card(ui, "👤 Tên khách (lower third)", Some(&mut on), |ui| {
             ui.add(egui::TextEdit::singleline(&mut l.name).hint_text("Họ tên").desired_width(f32::INFINITY));
             ui.add(egui::TextEdit::singleline(&mut l.title).hint_text("Chức danh / đơn vị").desired_width(f32::INFINITY));
-            ui.label(RichText::new("Khi bật, tên trượt vào góc dưới trái.").small().color(MUTED));
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Dòng chức danh").small().color(MUTED));
+                color_button(ui, &mut l.title_bg);
+                ui.label(RichText::new("nền").small().color(MUTED));
+                color_button(ui, &mut l.title_text);
+                ui.label(RichText::new("chữ").small().color(MUTED));
+            });
+            style_editor(ui, "lower", &mut l.style, true);
         });
         l.enabled = on;
     }
@@ -832,12 +1039,10 @@ impl App {
                 });
             }
             ui.add(egui::TextEdit::singleline(&mut t.label).hint_text("Nhãn, vd: Thời gian phát biểu").desired_width(f32::INFINITY));
-            ui.horizontal(|ui| {
-                ui.checkbox(&mut t.big, "To giữa màn hình");
-                if !t.big {
-                    corner_combo(ui, "timer-corner", &mut t.corner);
-                }
-            });
+            if ui.checkbox(&mut t.big, "Số thật to").changed() && t.big {
+                t.style.corner = Corner::Center;
+            }
+            style_editor(ui, "timer", &mut t.style, true);
         });
         t.enabled = on;
         match action {
@@ -857,6 +1062,12 @@ impl App {
                 ui.label("Tốc độ");
                 ui.add(egui::Slider::new(&mut t.speed, 40.0..=400.0).show_value(false));
             });
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Vị trí").small().color(MUTED));
+                ui.selectable_value(&mut t.top, false, "↓ Chân màn hình");
+                ui.selectable_value(&mut t.top, true, "↑ Đỉnh màn hình");
+            });
+            style_editor(ui, "ticker", &mut t.style, false);
         });
         t.enabled = on;
     }
@@ -865,19 +1076,13 @@ impl App {
         let l = &mut self.state.overlays.logo;
         let mut on = l.enabled;
         card(ui, "🖼 Logo", Some(&mut on), |ui| {
-            #[cfg(target_os = "macos")]
-            if ui.button("Chọn file logo (PNG trong suốt)…").clicked() {
-                if let Some(f) = rfd::FileDialog::new().add_filter("Ảnh", &["png", "jpg", "jpeg", "webp"]).pick_file() {
-                    l.path = f.to_string_lossy().to_string();
-                }
-            }
-            ui.add(egui::TextEdit::singleline(&mut l.path).hint_text("đường dẫn file .png").desired_width(f32::INFINITY));
-            if !l.path.is_empty() && !std::path::Path::new(&l.path).exists() {
-                ui.label(RichText::new("Không thấy file").small().color(WARN));
-            }
+            file_row(ui, "File logo (PNG trong suốt)", &mut l.path);
+            ui.label(RichText::new("Vị trí").small().color(MUTED));
             ui.horizontal(|ui| {
-                ui.label("Góc:");
-                corner_combo(ui, "logo-corner", &mut l.corner);
+                corner_grid(ui, &mut l.corner);
+                ui.vertical(|ui| {
+                    nudge(ui, &mut l.dx, &mut l.dy);
+                });
             });
             ui.add(egui::Slider::new(&mut l.size, 4.0..=40.0).text("Cỡ %"));
             ui.add(egui::Slider::new(&mut l.opacity, 0.1..=1.0).text("Độ đậm"));

@@ -204,6 +204,8 @@ impl App {
         state.next_id = state.next_id.max(state.inputs.iter().map(|i| i.id + 1).max().unwrap_or(1));
 
         let shared = Arc::new(Shared::default());
+        let ctx = cc.egui_ctx.clone();
+        *shared.on_frame.lock().unwrap() = Some(Box::new(move || ctx.request_repaint()));
         let compositor = cc.wgpu_render_state.as_ref().map(|rs| Compositor::spawn(rs.device.clone(), rs.queue.clone(), shared.clone()));
         let engine = Engine::start(true);
 
@@ -447,6 +449,9 @@ impl App {
             if let Some(p) = &run.picture {
                 if let Some(e) = p.error() {
                     run.error = Some(e);
+                } else if input.kind == InputKind::Camera {
+                    // the camera reconnected on its own
+                    run.error = None;
                 }
             }
             // document page: the state is the authority (kept across restarts)
@@ -1301,46 +1306,82 @@ impl App {
     }
 
     fn transition_column(&mut self, ui: &mut egui::Ui) {
-        ui.vertical_centered_justified(|ui| {
-            let big = |text: &str| egui::Button::new(RichText::new(text).strong()).min_size(egui::vec2(0.0, 30.0));
-            if ui.add(big("CUT")).on_hover_text("C").clicked() {
-                self.take(TransitionKind::Cut);
-            }
-            if ui.add(big(&format!("AUTO · {}", self.state.transition.label())).fill(ACCENT)).on_hover_text("Space / Enter").clicked() {
-                self.take(self.state.transition);
-            }
-            ui.horizontal_wrapped(|ui| {
-                for k in TransitionKind::ALL.iter().skip(1) {
-                    if ui.selectable_label(self.state.transition == *k, k.label()).clicked() {
-                        self.state.transition = *k;
-                    }
-                }
-            });
-            ui.add(egui::Slider::new(&mut self.state.transition_ms, 0..=3000).suffix(" ms")).on_hover_text("Thời gian chuyển cảnh");
-            if ui.add(big("FTB")).on_hover_text("Fade to black (B)").clicked() {
-                self.fade_to_black();
-            }
-            ui.add_space(4.0);
-            ui.label(RichText::new("T-BAR").small().color(MUTED));
-            let mut v = self.transition.as_ref().map(|t| t.progress).unwrap_or(self.tbar);
-            let resp = ui.add_sized([ui.available_width(), 18.0], egui::Slider::new(&mut v, 0.0..=1.0).show_value(false));
-            if resp.changed() {
-                self.on_tbar(v);
-            }
-            ui.add_space(4.0);
-            ui.label(RichText::new("PiP").small().color(MUTED));
+        let w = ui.available_width();
+        // button heights grow with the free height (the column is as tall as the monitors)
+        let k = (ui.available_height() / 400.0).clamp(0.8, 1.6);
+        let gap = 5.0 * k;
+        ui.spacing_mut().item_spacing = egui::vec2(4.0, gap);
+        let big = |text: String, size: f32| egui::Button::new(RichText::new(text).size(size).strong().color(Color32::WHITE)).corner_radius(8);
+        if ui.add_sized([w, 40.0 * k], big("CUT".into(), 16.0).fill(PANEL2).stroke(Stroke::new(1.0_f32, BORDER))).on_hover_text("Cắt thẳng (C)").clicked() {
+            self.take(TransitionKind::Cut);
+        }
+        let running = self.transition.is_some();
+        if ui.add_sized([w, 54.0 * k], big(format!("AUTO · {}", self.state.transition.label()), 17.0).fill(if running { PGM } else { ACCENT })).on_hover_text("Chuyển cảnh (Space / Enter)").clicked() {
+            self.take(self.state.transition);
+        }
+        // kinds: 2 per row, same width
+        let kinds: Vec<TransitionKind> = TransitionKind::ALL.iter().skip(1).copied().collect();
+        let bw = (w - 4.0) / 2.0;
+        for pair in kinds.chunks(2) {
             ui.horizontal(|ui| {
-                for slot in 0..PIP_SLOTS {
-                    let on = self.state.pips[slot].as_ref().is_some_and(|p| p.enabled);
-                    let set = self.state.pips[slot].is_some();
-                    let b = egui::Button::new(format!("{}", slot + 1)).fill(if on { PGM } else if set { PANEL2 } else { BG });
-                    if ui.add(b).on_hover_text("Bật/tắt PiP (gán nguồn ở ô nguồn)").clicked() {
-                        if let Some(p) = self.state.pips[slot].as_mut() {
-                            p.enabled = !p.enabled;
-                        }
+                for kind in pair {
+                    let on = self.state.transition == *kind;
+                    let b = egui::Button::new(RichText::new(kind.label()).size(13.0).color(if on { Color32::WHITE } else { TEXT })).fill(if on { ACCENT } else { PANEL2 }).corner_radius(6);
+                    if ui.add_sized([bw, 28.0 * k], b).clicked() {
+                        self.state.transition = *kind;
                     }
                 }
             });
+        }
+        // duration: presets + fine slider
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 3.0;
+            let pw = (w - 9.0) / 4.0;
+            for ms in [300u32, 500, 1000, 2000] {
+                let on = self.state.transition_ms == ms;
+                let b = egui::Button::new(RichText::new(format!("{}s", ms as f32 / 1000.0)).size(12.0).color(if on { Color32::WHITE } else { TEXT })).fill(if on { ACCENT.gamma_multiply(0.7) } else { BG }).corner_radius(5);
+                if ui.add_sized([pw, 22.0 * k], b).on_hover_text("Thời gian chuyển cảnh").clicked() {
+                    self.state.transition_ms = ms;
+                }
+            }
+        });
+        ui.spacing_mut().slider_width = w - 74.0;
+        ui.add(egui::Slider::new(&mut self.state.transition_ms, 0..=3000).suffix(" ms")).on_hover_text("Thời gian chuyển cảnh");
+        if ui.add_sized([w, 34.0 * k], big("FTB".into(), 14.0).fill(if self.state.program.is_none() { PGM } else { PANEL2 }).stroke(Stroke::new(1.0_f32, BORDER))).on_hover_text("Fade to black (B)").clicked() {
+            self.fade_to_black();
+        }
+        // T-bar: a wide handle, drag left/right
+        ui.label(RichText::new("T-BAR").small().color(MUTED));
+        let v = self.transition.as_ref().map(|t| t.progress).unwrap_or(self.tbar);
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 30.0 * k), Sense::click_and_drag());
+        if resp.dragged() || resp.clicked() {
+            if let Some(p) = resp.interact_pointer_pos() {
+                let nv = ((p.x - rect.left() - 12.0) / (rect.width() - 24.0)).clamp(0.0, 1.0);
+                self.on_tbar(nv);
+            }
+        }
+        let p = ui.painter();
+        p.rect_filled(rect, 8.0, BG);
+        p.rect_stroke(rect, 8.0, Stroke::new(1.0_f32, BORDER), StrokeKind::Inside);
+        let x = rect.left() + 12.0 + v * (rect.width() - 24.0);
+        p.rect_filled(egui::Rect::from_min_max(rect.left_top() + egui::vec2(2.0, 2.0), egui::pos2(x, rect.bottom() - 2.0)), 6.0, ACCENT.gamma_multiply(0.45));
+        p.rect_filled(egui::Rect::from_center_size(egui::pos2(x, rect.center().y), egui::vec2(22.0, rect.height() - 2.0)), 5.0, if resp.dragged() { ACCENT } else { Color32::from_gray(225) });
+        resp.on_hover_cursor(egui::CursorIcon::ResizeHorizontal).on_hover_text("Kéo để chuyển cảnh bằng tay");
+        // PiP slots, equal widths
+        ui.label(RichText::new("PiP (hình trong hình)").small().color(MUTED));
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let pw = (w - 12.0) / PIP_SLOTS as f32;
+            for slot in 0..PIP_SLOTS {
+                let on = self.state.pips[slot].as_ref().is_some_and(|p| p.enabled);
+                let set = self.state.pips[slot].is_some();
+                let b = egui::Button::new(RichText::new(format!("{}", slot + 1)).size(14.0).strong().color(if on || set { Color32::WHITE } else { MUTED })).fill(if on { PGM } else if set { PANEL2 } else { BG }).corner_radius(6);
+                if ui.add_sized([pw, 30.0 * k], b).on_hover_text("Bật/tắt PiP (gán nguồn ở ô nguồn: nút 1-4)").clicked() {
+                    if let Some(p) = self.state.pips[slot].as_mut() {
+                        p.enabled = !p.enabled;
+                    }
+                }
+            }
         });
     }
 
@@ -1859,6 +1900,7 @@ impl App {
                 if inking {
                     let resp = ui.interact(pic, egui::Id::new("projector-ink"), Sense::click_and_drag());
                     self.ink_input(ui, &resp, pic);
+                    self.ink_echo(&ui.painter_at(pic), pic);
                 }
             });
             if ctx.input(|i| i.key_pressed(egui::Key::F) || (!inking && i.pointer.button_double_clicked(egui::PointerButton::Primary))) {
@@ -1951,7 +1993,7 @@ impl eframe::App for App {
         egui::SidePanel::right("audio").resizable(true).default_width(270.0).min_width(180.0).frame(egui::Frame::new().fill(PANEL).inner_margin(8)).show(ctx, |ui| self.audio_panel(ui));
         egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(8)).show(ctx, |ui| {
             let total = ui.available_width();
-            let col = 170.0;
+            let col = 186.0;
             let mon = ((total - col - 2.0 * ui.spacing().item_spacing.x) / 2.0).max(200.0);
             ui.horizontal_top(|ui| {
                 let pvw = self.state.preview;
@@ -1962,9 +2004,9 @@ impl eframe::App for App {
                     ui.set_width(mon);
                     self.monitor(ui, "PREVIEW", PVW, pvw_tex, pvw_aspect, &pvw_name);
                 });
-                ui.allocate_ui_with_layout(egui::vec2(col, mon * 9.0 / 16.0 + 22.0), egui::Layout::top_down(egui::Align::Center), |ui| {
+                ui.allocate_ui_with_layout(egui::vec2(col, mon * 9.0 / 16.0 + 64.0), egui::Layout::top_down(egui::Align::Center), |ui| {
                     ui.set_width(col);
-                    ui.spacing_mut().slider_width = col - 70.0;
+                    ui.set_min_height(mon * 9.0 / 16.0 + 64.0);
                     self.transition_column(ui);
                 });
                 let pgm_name = self.state.program.and_then(|id| self.state.input(id)).map(|i| i.name.clone()).unwrap_or_else(|| "ĐEN".into());
@@ -1977,6 +2019,7 @@ impl eframe::App for App {
                     if self.live.ink.tool != crate::overlay::Tool::Off {
                         let resp = ui.interact(pic, egui::Id::new("program-ink"), Sense::click_and_drag());
                         self.ink_input(ui, &resp, pic);
+                        self.ink_echo(&ui.painter_at(pic), pic);
                     }
                     self.program_toolbar(ui);
                 });
@@ -1991,8 +2034,8 @@ impl eframe::App for App {
         self.dropped_files(ctx);
         self.save_if_changed();
 
-        // the interface redraws at 30 fps (pictures come from the compositor thread)
-        ctx.request_repaint_after(Duration::from_millis(33));
+        // the interface redraws with every composed frame (see on_frame); this is only a fallback
+        ctx.request_repaint_after(Duration::from_millis(200));
     }
 }
 

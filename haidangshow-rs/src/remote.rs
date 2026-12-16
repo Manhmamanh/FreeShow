@@ -213,6 +213,7 @@ input{flex:1;min-width:0;min-height:44px;border-radius:10px;border:1px solid var
 <div class="row"><button onclick="cmd('score',{team:'a',delta:1})">+1 A</button><button onclick="cmd('score',{team:'b',delta:1})">+1 B</button></div>
 <div class="row"><button onclick="cmd('score',{team:'a',delta:-1})">−1 A</button><button onclick="cmd('score_reset')">0 : 0</button><button onclick="cmd('score',{team:'b',delta:-1})">−1 B</button></div>
 <div class="row"><input id="period" placeholder="Hiệp / set"><button class="sw" onclick="set('score.period','period')">Lưu</button></div>
+<div class="row"><b id="mc" style="font-size:22px;min-width:70px">00:00</b><button class="auto" id="mgo" onclick="cmd('match',{op:'toggle'})">▶ Đồng hồ trận</button><button onclick="cmd('match',{op:'reset'})">⟲ Về 0</button></div>
 </div>
 
 <div class="card"><h2>Đồng hồ <button class="sw" id="sw-timer" onclick="tog('timer')">Hiện</button></h2>
@@ -247,7 +248,7 @@ function val(id,v){if(editing!==id){const e=document.getElementById(id);if(e.val
 async function poll(){try{const r=await fetch('/api/state?k='+K);S=await r.json();draw();st.textContent='● đã kết nối';st.style.color='#1fae5c'}catch(e){st.textContent='mất kết nối';st.style.color='#e5293f'}}
 function draw(){const o=S.overlays||{};
 ta.textContent=o.score?.team_a||'A';tb.textContent=o.score?.team_b||'B';sa.textContent=o.score?.score_a??0;sb.textContent=o.score?.score_b??0;
-tm.textContent=S.timer||'00:00';tgo.textContent=S.timer_running?'⏸ Dừng':'▶ Chạy';
+tm.textContent=S.timer||'00:00';mc.textContent=S.match_clock||'00:00';mgo.textContent=S.match_running?'⏸ Dừng trận':'▶ Đồng hồ trận';tgo.textContent=S.timer_running?'⏸ Dừng':'▶ Chạy';
 for(const k of['score','timer','lower','ticker','logo','info']){const b=document.getElementById('sw-'+k);if(b){b.classList.toggle('on',!!o[k]?.enabled);if(b.classList.contains('sw'))b.textContent=o[k]?.enabled?'Đang hiện':'Hiện'}}
 val('period',o.score?.period||'');val('ln',o.lower?.name||'');val('lt',o.lower?.title||'');val('tt',o.ticker?.text||'');
 const box=srcs;box.innerHTML='';(S.inputs||[]).forEach(i=>{const b=document.createElement('button');b.textContent=i.n+'. '+i.name;

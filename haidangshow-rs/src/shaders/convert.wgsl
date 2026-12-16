@@ -53,6 +53,10 @@ fn fs_main(in: VOut) -> @location(0) vec4<f32> {
         let s = textureSample(t_rgba, samp, in.uv);
         c = s.rgb;
         a = s.a;
+        if (fx.mode.x == 2u) {
+            // premultiplied (overlay graphics)
+            c = s.rgb / max(s.a, 0.0001);
+        }
     }
     c = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
 

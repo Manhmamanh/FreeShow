@@ -9,11 +9,11 @@
 use crate::gpu::now_secs;
 use crate::lunar;
 use crate::source::{FramePusher, Source};
-use ab_glyph::{point, Font, FontRef, Glyph, PxScale, ScaleFont};
+use ab_glyph::{point, Font, FontArc, Glyph, PxScale, ScaleFont};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 use tiny_skia::{BlendMode, Color, FillRule, GradientStop, LineCap, LineJoin, Paint, Path, PathBuilder, Pixmap, PixmapPaint, Point, RadialGradient, Rect, SpreadMode, Stroke, Transform};
 
@@ -22,6 +22,7 @@ pub const OVERLAY_ID: u32 = u32::MAX - 1;
 
 // ------------------------------------------------------------------ settings (saved)
 
+/// where an element sits: 3 x 3 grid
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum Corner {
     #[default]
@@ -29,9 +30,16 @@ pub enum Corner {
     TopRight,
     BottomLeft,
     BottomRight,
+    TopCenter,
+    BottomCenter,
+    Center,
+    MiddleLeft,
+    MiddleRight,
 }
 
 impl Corner {
+    /// in grid order (rows top to bottom)
+    pub const GRID: [Corner; 9] = [Corner::TopLeft, Corner::TopCenter, Corner::TopRight, Corner::MiddleLeft, Corner::Center, Corner::MiddleRight, Corner::BottomLeft, Corner::BottomCenter, Corner::BottomRight];
     pub const ALL: [Corner; 4] = [Corner::TopLeft, Corner::TopRight, Corner::BottomLeft, Corner::BottomRight];
     pub fn label(self) -> &'static str {
         match self {
@@ -39,7 +47,147 @@ impl Corner {
             Corner::TopRight => "↗ Trên phải",
             Corner::BottomLeft => "↙ Dưới trái",
             Corner::BottomRight => "↘ Dưới phải",
+            Corner::TopCenter => "↑ Trên giữa",
+            Corner::BottomCenter => "↓ Dưới giữa",
+            Corner::Center => "• Chính giữa",
+            Corner::MiddleLeft => "← Giữa trái",
+            Corner::MiddleRight => "→ Giữa phải",
         }
+    }
+    pub fn arrow(self) -> &'static str {
+        match self {
+            Corner::TopLeft => "↖",
+            Corner::TopRight => "↗",
+            Corner::BottomLeft => "↙",
+            Corner::BottomRight => "↘",
+            Corner::TopCenter => "↑",
+            Corner::BottomCenter => "↓",
+            Corner::Center => "•",
+            Corner::MiddleLeft => "←",
+            Corner::MiddleRight => "→",
+        }
+    }
+    /// 0 left, 0.5 centre, 1 right
+    pub fn h(self) -> f32 {
+        match self {
+            Corner::TopLeft | Corner::BottomLeft | Corner::MiddleLeft => 0.0,
+            Corner::TopCenter | Corner::BottomCenter | Corner::Center => 0.5,
+            _ => 1.0,
+        }
+    }
+    /// 0 top, 0.5 middle, 1 bottom
+    pub fn v(self) -> f32 {
+        match self {
+            Corner::TopLeft | Corner::TopRight | Corner::TopCenter => 0.0,
+            Corner::MiddleLeft | Corner::Center | Corner::MiddleRight => 0.5,
+            _ => 1.0,
+        }
+    }
+}
+
+/// fonts shipped with the app: id, name shown
+pub const FONTS: [(&str, &str); 6] = [
+    ("bevietnam", "Be Vietnam Pro"),
+    ("inter", "Inter"),
+    ("roboto-condensed", "Roboto Condensed · thể thao"),
+    ("oswald", "Oswald · tiêu đề"),
+    ("montserrat", "Montserrat · hiện đại"),
+    ("noto-serif", "Noto Serif · có chân"),
+];
+
+pub fn font_name(id: &str) -> String {
+    FONTS.iter().find(|(f, _)| *f == id).map(|(_, n)| n.to_string()).unwrap_or_else(|| std::path::Path::new(id).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| id.to_string()))
+}
+
+fn builtin_font(id: &str) -> Option<(&'static [u8], &'static [u8])> {
+    Some(match id {
+        "inter" => (include_bytes!("../assets/fonts/Inter-Regular.otf"), include_bytes!("../assets/fonts/Inter-SemiBold.otf")),
+        "bevietnam" => (include_bytes!("../assets/fonts/BeVietnamPro-Regular.ttf"), include_bytes!("../assets/fonts/BeVietnamPro-Bold.ttf")),
+        "roboto-condensed" => (include_bytes!("../assets/fonts/RobotoCondensed-Regular.ttf"), include_bytes!("../assets/fonts/RobotoCondensed-Bold.ttf")),
+        "oswald" => (include_bytes!("../assets/fonts/Oswald-Regular.ttf"), include_bytes!("../assets/fonts/Oswald-SemiBold.ttf")),
+        "montserrat" => (include_bytes!("../assets/fonts/Montserrat-Regular.ttf"), include_bytes!("../assets/fonts/Montserrat-Bold.ttf")),
+        "noto-serif" => (include_bytes!("../assets/fonts/NotoSerif-Regular.ttf"), include_bytes!("../assets/fonts/NotoSerif-Bold.ttf")),
+        _ => return None,
+    })
+}
+
+/// look of one element: font, size, colours, background, position
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Style {
+    /// id from [`FONTS`] or a .ttf/.otf file path
+    pub font: String,
+    /// size, 1 = normal
+    pub scale: f32,
+    pub text: [u8; 3],
+    pub bg: [u8; 3],
+    /// 0 = no background
+    pub bg_opacity: f32,
+    pub accent: [u8; 3],
+    /// corner radius, px at 1080p
+    pub radius: f32,
+    pub shadow: bool,
+    pub corner: Corner,
+    /// nudge, % of the picture width / height
+    pub dx: f32,
+    pub dy: f32,
+}
+
+pub const NAVY: [u8; 3] = [0x00, 0x3a, 0x70];
+pub const ORANGE: [u8; 3] = [0xf3, 0x70, 0x21];
+pub const WHITE3: [u8; 3] = [0xff, 0xff, 0xff];
+
+impl Default for Style {
+    fn default() -> Self {
+        Self { font: "bevietnam".into(), scale: 1.0, text: WHITE3, bg: NAVY, bg_opacity: 0.9, accent: ORANGE, radius: 10.0, shadow: true, corner: Corner::TopLeft, dx: 0.0, dy: 0.0 }
+    }
+}
+
+impl Style {
+    pub fn at(corner: Corner) -> Self {
+        Self { corner, ..Default::default() }
+    }
+}
+
+/// ready-made looks applied to every element at once
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Theme {
+    F88,
+    Sport,
+    News,
+    Minimal,
+    Luxury,
+}
+
+impl Theme {
+    pub const ALL: [Theme; 5] = [Theme::F88, Theme::Sport, Theme::News, Theme::Minimal, Theme::Luxury];
+    pub fn label(self) -> &'static str {
+        match self {
+            Theme::F88 => "F88 (xanh · cam)",
+            Theme::Sport => "Thể thao",
+            Theme::News => "Bản tin",
+            Theme::Minimal => "Tối giản",
+            Theme::Luxury => "Sang trọng",
+        }
+    }
+    /// font, text, background, opacity, accent, radius
+    fn look(self) -> (&'static str, [u8; 3], [u8; 3], f32, [u8; 3], f32) {
+        match self {
+            Theme::F88 => ("bevietnam", WHITE3, NAVY, 0.9, ORANGE, 10.0),
+            Theme::Sport => ("roboto-condensed", WHITE3, [0x12, 0x12, 0x16], 0.92, [0xe1, 0x1d, 0x2b], 4.0),
+            Theme::News => ("montserrat", [0x0b, 0x1f, 0x3a], [0xff, 0xff, 0xff], 0.95, [0xc8, 0x10, 0x2e], 2.0),
+            Theme::Minimal => ("inter", WHITE3, [0, 0, 0], 0.5, WHITE3, 14.0),
+            Theme::Luxury => ("noto-serif", [0xf5, 0xef, 0xe0], [0x1a, 0x17, 0x14], 0.9, [0xc9, 0xa2, 0x27], 6.0),
+        }
+    }
+    pub fn apply(self, st: &mut Style) {
+        let (font, text, bg, op, accent, radius) = self.look();
+        st.font = font.into();
+        st.text = text;
+        st.bg = bg;
+        st.bg_opacity = op;
+        st.accent = accent;
+        st.radius = radius;
     }
 }
 
@@ -52,11 +200,14 @@ pub struct Logo {
     /// width, % of the picture width
     pub size: f32,
     pub opacity: f32,
+    /// nudge, % of the picture
+    pub dx: f32,
+    pub dy: f32,
 }
 
 impl Default for Logo {
     fn default() -> Self {
-        Self { enabled: false, path: String::new(), corner: Corner::TopRight, size: 12.0, opacity: 1.0 }
+        Self { enabled: false, path: String::new(), corner: Corner::TopRight, size: 12.0, opacity: 1.0, dx: 0.0, dy: 0.0 }
     }
 }
 
@@ -65,7 +216,6 @@ impl Default for Logo {
 #[serde(default)]
 pub struct Info {
     pub enabled: bool,
-    pub corner: Corner,
     pub time: bool,
     pub seconds: bool,
     pub date: bool,
@@ -75,11 +225,12 @@ pub struct Info {
     pub weather: bool,
     /// city used for the weather (empty = same as `place`)
     pub weather_city: String,
+    pub style: Style,
 }
 
 impl Default for Info {
     fn default() -> Self {
-        Self { enabled: false, corner: Corner::TopLeft, time: true, seconds: true, date: true, lunar: true, location: false, place: "Hà Nội".into(), weather: false, weather_city: String::new() }
+        Self { enabled: false, time: true, seconds: true, date: true, lunar: true, location: false, place: "Hà Nội".into(), weather: false, weather_city: String::new(), style: Style::at(Corner::TopLeft) }
     }
 }
 
@@ -108,15 +259,24 @@ pub struct Timer {
     /// countdown length, seconds
     pub duration_s: u32,
     pub label: String,
-    /// big in the middle of the picture (else small in `corner`)
+    /// very large digits
     pub big: bool,
-    pub corner: Corner,
+    pub style: Style,
 }
 
 impl Default for Timer {
     fn default() -> Self {
-        Self { enabled: false, mode: TimerMode::Down, duration_s: 300, label: "Thời gian".into(), big: false, corner: Corner::BottomRight }
+        Self { enabled: false, mode: TimerMode::Down, duration_s: 300, label: "Thời gian".into(), big: false, style: Style::at(Corner::BottomRight) }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ScoreLayout {
+    /// one bar: TEAM A  2 | 1  TEAM B
+    #[default]
+    Bar,
+    /// two rows, one per team (corner of the screen)
+    Stacked,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -129,15 +289,47 @@ pub struct Score {
     pub score_b: i32,
     pub color_a: [u8; 3],
     pub color_b: [u8; 3],
+    /// team logo files
+    pub logo_a: String,
+    pub logo_b: String,
+    /// competition name and logo
+    pub league: String,
+    pub league_logo: String,
     /// "Hiệp 1", "Set 2"…
     pub period: String,
-    /// show the timer under the score
+    /// show the match clock
     pub clock: bool,
+    pub clock_mode: TimerMode,
+    /// length of a half / period (countdown), seconds
+    pub half_s: u32,
+    /// added time shown next to the clock ("+3")
+    pub added: String,
+    pub layout: ScoreLayout,
+    pub style: Style,
 }
 
 impl Default for Score {
     fn default() -> Self {
-        Self { enabled: false, team_a: "ĐỘI A".into(), team_b: "ĐỘI B".into(), score_a: 0, score_b: 0, color_a: [0xd6, 0x2b, 0x2b], color_b: [0x1e, 0x6f, 0xd9], period: "Hiệp 1".into(), clock: false }
+        Self {
+            enabled: false,
+            team_a: "ĐỘI A".into(),
+            team_b: "ĐỘI B".into(),
+            score_a: 0,
+            score_b: 0,
+            color_a: [0xd6, 0x2b, 0x2b],
+            color_b: [0x1e, 0x6f, 0xd9],
+            logo_a: String::new(),
+            logo_b: String::new(),
+            league: String::new(),
+            league_logo: String::new(),
+            period: "Hiệp 1".into(),
+            clock: false,
+            clock_mode: TimerMode::Up,
+            half_s: 45 * 60,
+            added: String::new(),
+            layout: ScoreLayout::Bar,
+            style: Style::at(Corner::TopCenter),
+        }
     }
 }
 
@@ -147,11 +339,15 @@ pub struct LowerThird {
     pub enabled: bool,
     pub name: String,
     pub title: String,
+    /// title line colours
+    pub title_bg: [u8; 3],
+    pub title_text: [u8; 3],
+    pub style: Style,
 }
 
 impl Default for LowerThird {
     fn default() -> Self {
-        Self { enabled: false, name: "Nguyễn Văn A".into(), title: "Giám đốc chi nhánh".into() }
+        Self { enabled: false, name: "Nguyễn Văn A".into(), title: "Giám đốc chi nhánh".into(), title_bg: WHITE3, title_text: [0x0b, 0x1f, 0x3a], style: Style { radius: 0.0, ..Style::at(Corner::BottomLeft) } }
     }
 }
 
@@ -163,15 +359,18 @@ pub struct Ticker {
     pub text: String,
     /// points per second at 1080p
     pub speed: f32,
+    /// at the top of the picture (else the bottom)
+    pub top: bool,
+    pub style: Style,
 }
 
 impl Default for Ticker {
     fn default() -> Self {
-        Self { enabled: false, label: "TIN NHANH".into(), text: "Chào mừng quý khách đến với chương trình".into(), speed: 120.0 }
+        Self { enabled: false, label: "TIN NHANH".into(), text: "Chào mừng quý khách đến với chương trình".into(), speed: 120.0, top: false, style: Style { bg_opacity: 0.95, radius: 0.0, ..Style::at(Corner::BottomCenter) } }
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Overlays {
     pub logo: Logo,
@@ -180,21 +379,22 @@ pub struct Overlays {
     pub score: Score,
     pub lower: LowerThird,
     pub ticker: Ticker,
-    /// panel colour (default F88 dark blue)
-    pub panel: [u8; 3],
-    /// accent colour (default F88 orange)
-    pub accent: [u8; 3],
-}
-
-impl Default for Overlays {
-    fn default() -> Self {
-        Self { logo: Logo::default(), info: Info::default(), timer: Timer::default(), score: Score::default(), lower: LowerThird::default(), ticker: Ticker::default(), panel: [0x00, 0x3a, 0x70], accent: [0xf3, 0x70, 0x21] }
-    }
 }
 
 impl Overlays {
     pub fn any(&self) -> bool {
         (self.logo.enabled && !self.logo.path.is_empty()) || self.info.enabled || self.timer.enabled || self.score.enabled || self.lower.enabled || self.ticker.enabled
+    }
+    pub fn styles_mut(&mut self) -> [&mut Style; 5] {
+        [&mut self.info.style, &mut self.timer.style, &mut self.score.style, &mut self.lower.style, &mut self.ticker.style]
+    }
+    pub fn apply_theme(&mut self, t: Theme) {
+        for st in self.styles_mut() {
+            t.apply(st);
+        }
+        let (_, text, bg, _, _, _) = t.look();
+        self.lower.title_bg = if t == Theme::News { [0x0b, 0x1f, 0x3a] } else { text };
+        self.lower.title_text = if t == Theme::News { WHITE3 } else { bg };
     }
 }
 
@@ -245,6 +445,18 @@ impl TimerRun {
                 (fmt_clock(left.ceil()), warn, left <= 0.0)
             }
         }
+    }
+}
+
+impl TimerRun {
+    /// match clock: minutes keep counting past 60 ("67:12"), or a countdown from the half length
+    pub fn match_display(&self, sc: &Score, now: f64) -> String {
+        let e = self.elapsed(now);
+        let secs = match sc.clock_mode {
+            TimerMode::Up => e,
+            TimerMode::Down => (sc.half_s as f64 - e).max(0.0).ceil(),
+        } as u64;
+        format!("{:02}:{:02}", secs / 60, secs % 60)
     }
 }
 
@@ -424,6 +636,7 @@ impl Ink {
 pub struct Scene {
     pub overlays: Overlays,
     pub timer: TimerRun,
+    pub match_clock: TimerRun,
     pub weather: Option<Weather>,
     pub ink: Ink,
 }
@@ -456,37 +669,41 @@ pub fn local_now() -> LocalTime {
 
 // ------------------------------------------------------------------ renderer thread
 
+type SceneSlot = Arc<(Mutex<(Scene, u64)>, Condvar)>;
+
 /// keeps the overlay picture up to date on a background thread
 pub struct OverlayRenderer {
     pub source: Arc<Source>,
     pub width: u32,
     pub height: u32,
-    scene: Arc<Mutex<(Scene, u64)>>,
+    pub fps: u32,
+    scene: SceneSlot,
     last: Scene,
     visible: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
 }
 
 impl OverlayRenderer {
-    pub fn start(width: u32, height: u32) -> Self {
+    pub fn start(width: u32, height: u32, fps: u32) -> Self {
         let (source, pusher) = Source::pushed(width, height);
-        let scene = Arc::new(Mutex::new((Scene::default(), 0)));
+        let scene: SceneSlot = Arc::new((Mutex::new((Scene::default(), 0)), Condvar::new()));
         let visible = Arc::new(AtomicBool::new(false));
         let stop = Arc::new(AtomicBool::new(false));
         let (sc, vis, st) = (scene.clone(), visible.clone(), stop.clone());
-        std::thread::Builder::new().name("overlay".into()).spawn(move || run(pusher, width, height, sc, vis, st)).expect("overlay thread");
-        Self { source: Arc::new(source), width, height, scene, last: Scene::default(), visible, stop }
+        std::thread::Builder::new().name("overlay".into()).spawn(move || run(pusher, width, height, fps, sc, vis, st)).expect("overlay thread");
+        Self { source: Arc::new(source), width, height, fps, scene, last: Scene::default(), visible, stop }
     }
 
-    /// hand over the latest scene (cheap when unchanged)
+    /// hand over the latest scene (cheap when unchanged); the thread wakes up at once
     pub fn update(&mut self, scene: &Scene) {
         if *scene == self.last {
             return;
         }
         self.last = scene.clone();
-        let mut s = self.scene.lock().unwrap();
+        let mut s = self.scene.0.lock().unwrap();
         s.0 = scene.clone();
         s.1 += 1;
+        self.scene.1.notify_one();
     }
 
     /// something is drawn: the compositor should lay the overlay over the program
@@ -498,44 +715,78 @@ impl OverlayRenderer {
 impl Drop for OverlayRenderer {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
+        self.scene.1.notify_one();
     }
 }
 
-fn run(pusher: FramePusher, w: u32, h: u32, scene: Arc<Mutex<(Scene, u64)>>, visible: Arc<AtomicBool>, stop: Arc<AtomicBool>) {
+fn run(pusher: FramePusher, w: u32, h: u32, fps: u32, scene: SceneSlot, visible: Arc<AtomicBool>, stop: Arc<AtomicBool>) {
     let mut painter = Painter::new(w, h);
     let mut last_key = None;
+    let fps = fps.clamp(10, 60) as f64;
     while !stop.load(Ordering::Relaxed) {
         let (s, gen) = {
-            let g = scene.lock().unwrap();
+            let g = scene.0.lock().unwrap();
             (g.0.clone(), g.1)
         };
         let now = now_secs();
         let animating = painter.animating(&s, now);
         let clock = local_now();
-        // redraw when the scene changed, every second for clocks, every frame for motion
-        let key = (gen, if s.overlays.info.enabled || s.overlays.timer.enabled || s.overlays.score.clock { clock.sec + clock.min * 60 } else { 0 }, if animating { (now * 30.0) as i64 } else { 0 });
-        if Some(key) != last_key {
+        // redraw when the scene changed, when a shown text changed (clocks), every frame for motion
+        let key = (gen, tick_text(&s, now, clock), if animating { (now * fps) as i64 } else { 0 });
+        if last_key.as_ref() != Some(&key) {
             last_key = Some(key);
             if s.visible() {
                 let rgba = painter.render(&s, now, clock);
-                pusher.push_rgba(rgba);
+                pusher.push_rgba_premul(rgba);
                 visible.store(true, Ordering::Relaxed);
             } else {
                 visible.store(false, Ordering::Relaxed);
             }
         }
-        std::thread::sleep(Duration::from_millis(if animating { 15 } else { 40 }));
+        let wait = if animating { Duration::from_secs_f64(1.0 / fps) } else { Duration::from_millis(100) };
+        let g = scene.0.lock().unwrap();
+        if g.1 == gen && !stop.load(Ordering::Relaxed) {
+            let _ = scene.1.wait_timeout(g, wait);
+        }
     }
+}
+
+/// every text that changes with time (clock, timers), so the picture is redrawn only when one does
+fn tick_text(s: &Scene, now: f64, c: LocalTime) -> String {
+    let o = &s.overlays;
+    let mut t = String::new();
+    if o.info.enabled {
+        t += &if o.info.seconds { format!("{}:{}:{}", c.hour, c.min, c.sec) } else { format!("{}:{}|{}", c.hour, c.min, c.day) };
+    }
+    if o.timer.enabled {
+        let (text, warn, done) = s.timer.display(&o.timer, now);
+        t += &format!("|{text}{warn}{}", if done { (now * 2.0) as i64 % 2 } else { 0 });
+    }
+    if o.score.enabled && o.score.clock {
+        t += "|";
+        t += &s.match_clock.match_display(&o.score, now);
+    }
+    t
 }
 
 // ------------------------------------------------------------------ drawing
 
-fn fonts() -> (FontRef<'static>, FontRef<'static>) {
-    (FontRef::try_from_slice(include_bytes!("../assets/fonts/Inter-Regular.otf")).expect("font"), FontRef::try_from_slice(include_bytes!("../assets/fonts/Inter-SemiBold.otf")).expect("font"))
-}
-
 fn rgba(c: [u8; 3], a: f32) -> Color {
     Color::from_rgba8(c[0], c[1], c[2], (a.clamp(0.0, 1.0) * 255.0) as u8)
+}
+
+/// black or white, whichever reads better on `bg`
+fn on(bg: [u8; 3]) -> [u8; 3] {
+    let l = 0.299 * bg[0] as f32 + 0.587 * bg[1] as f32 + 0.114 * bg[2] as f32;
+    if l > 150.0 {
+        [0x10, 0x14, 0x1c]
+    } else {
+        WHITE3
+    }
+}
+
+fn is_light(c: [u8; 3]) -> bool {
+    on(c) != WHITE3
 }
 
 fn paint(c: Color) -> Paint<'static> {
@@ -561,27 +812,104 @@ fn rounded(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<Path> {
     pb.finish()
 }
 
-const NAVY_TEXT: [u8; 3] = [0x0b, 0x1f, 0x3a];
+#[derive(Clone)]
+struct Fonts {
+    regular: FontArc,
+    bold: FontArc,
+}
+
+impl Fonts {
+    fn get(&self, bold: bool) -> &FontArc {
+        if bold {
+            &self.bold
+        } else {
+            &self.regular
+        }
+    }
+}
+
+/// room kept free at the top / bottom (ticker)
+#[derive(Clone, Copy, Default)]
+struct Reserve {
+    top: f32,
+    bottom: f32,
+}
+
+/// the parts that only change with the settings or once a second
+#[derive(Clone, PartialEq)]
+struct StaticKey {
+    overlays: Overlays,
+    board: Board,
+    tick: String,
+    weather: Option<Weather>,
+}
 
 struct Painter {
     w: u32,
     h: u32,
-    regular: FontRef<'static>,
-    bold: FontRef<'static>,
-    /// logo picture, keyed by path and width
-    logo: Option<(String, u32, Option<Pixmap>)>,
+    fonts: HashMap<String, Fonts>,
+    /// pictures (logos), keyed by path and the box they fit in
+    images: HashMap<(String, u32, u32), Option<Pixmap>>,
     /// when each element appeared (for slide/fade-in)
     shown: HashMap<&'static str, f64>,
+    /// the static layer last drawn
+    cache: Option<(StaticKey, Vec<u8>)>,
 }
 
 impl Painter {
     fn new(w: u32, h: u32) -> Self {
-        let (regular, bold) = fonts();
-        Self { w, h, regular, bold, logo: None, shown: HashMap::new() }
+        Self { w, h, fonts: HashMap::new(), images: HashMap::new(), shown: HashMap::new(), cache: None }
     }
 
     fn s(&self) -> f32 {
         self.h as f32 / 1080.0
+    }
+
+    fn fonts(&mut self, id: &str) -> Fonts {
+        if let Some(f) = self.fonts.get(id) {
+            return f.clone();
+        }
+        let load = |id: &str| -> Option<Fonts> {
+            if let Some((r, b)) = builtin_font(id) {
+                return Some(Fonts { regular: FontArc::try_from_slice(r).ok()?, bold: FontArc::try_from_slice(b).ok()? });
+            }
+            let f = FontArc::try_from_vec(std::fs::read(id).ok()?).ok()?;
+            Some(Fonts { regular: f.clone(), bold: f })
+        };
+        let f = load(id).or_else(|| load("inter")).expect("built-in font");
+        if self.fonts.len() > 16 {
+            self.fonts.clear();
+        }
+        self.fonts.insert(id.to_string(), f.clone());
+        f
+    }
+
+    /// picture `path` fitted into max_w x max_h (cached)
+    fn image(&mut self, path: &str, max_w: f32, max_h: f32) -> Option<&Pixmap> {
+        if path.trim().is_empty() {
+            return None;
+        }
+        let key = (path.to_string(), max_w.round().max(1.0) as u32, max_h.round().max(1.0) as u32);
+        if !self.images.contains_key(&key) {
+            if self.images.len() > 24 {
+                self.images.clear();
+            }
+            let img = load_image(path, key.1, key.2);
+            self.images.insert(key.clone(), img);
+        }
+        self.images.get(&key).and_then(|i| i.as_ref())
+    }
+
+    fn image_size(&mut self, path: &str, max_w: f32, max_h: f32) -> Option<(f32, f32)> {
+        self.image(path, max_w, max_h).map(|p| (p.width() as f32, p.height() as f32))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_image(&mut self, pm: &mut Pixmap, path: &str, x: f32, y: f32, max_w: f32, max_h: f32, opacity: f32) {
+        if let Some(img) = self.image(path, max_w, max_h) {
+            let p = PixmapPaint { opacity: opacity.clamp(0.05, 1.0), blend_mode: BlendMode::SourceOver, quality: tiny_skia::FilterQuality::Bilinear };
+            pm.draw_pixmap(x.round() as i32, y.round() as i32, img.as_ref(), &p, Transform::identity(), None);
+        }
     }
 
     /// true while something moves (ticker, laser trail, entry animations)
@@ -594,9 +922,11 @@ impl Painter {
                 self.shown.remove(name);
             }
         }
-        let entering = self.shown.values().any(|t| now - t < 0.6);
-        let done_flash = o.timer.enabled && s.timer.display(&o.timer, now).2;
-        entering || (o.ticker.enabled && !o.ticker.text.trim().is_empty()) || !s.ink.trail.is_empty() || done_flash || (o.timer.enabled && s.timer.running())
+        self.entering(now) || (o.ticker.enabled && !o.ticker.text.trim().is_empty()) || !s.ink.trail.is_empty()
+    }
+
+    fn entering(&self, now: f64) -> bool {
+        self.shown.values().any(|t| now - t < 0.6)
     }
 
     /// 0..1 entry progress of an element (eased)
@@ -605,17 +935,16 @@ impl Painter {
         1.0 - (1.0 - t).powi(3)
     }
 
-    fn text_width(&self, bold: bool, px: f32, text: &str) -> f32 {
-        let font = if bold { &self.bold } else { &self.regular };
-        let f = font.as_scaled(PxScale::from(px));
+    fn text_width(f: &FontArc, px: f32, text: &str) -> f32 {
+        let sf = f.as_scaled(PxScale::from(px));
         let mut w = 0.0;
         let mut prev = None;
         for c in text.chars() {
-            let id = f.glyph_id(c);
+            let id = sf.glyph_id(c);
             if let Some(p) = prev {
-                w += f.kern(p, id);
+                w += sf.kern(p, id);
             }
-            w += f.h_advance(id);
+            w += sf.h_advance(id);
             prev = Some(id);
         }
         w
@@ -623,27 +952,27 @@ impl Painter {
 
     /// text with its top-left at (x, y); only pixels with clip.0 <= x < clip.1 are drawn
     #[allow(clippy::too_many_arguments)]
-    fn text(&self, pm: &mut Pixmap, bold: bool, px: f32, x: f32, y: f32, text: &str, color: Color, clip: (f32, f32)) {
-        let font = if bold { &self.bold } else { &self.regular };
-        let f = font.as_scaled(PxScale::from(px));
-        let baseline = y + f.ascent();
+    fn text(pm: &mut Pixmap, f: &FontArc, px: f32, x: f32, y: f32, text: &str, color: Color, clip: (f32, f32)) {
+        let sf = f.as_scaled(PxScale::from(px));
+        // centre the line in a box of px * 1.2 whatever the font's metrics
+        let baseline = y + px * 0.6 + (sf.ascent() + sf.descent()) / 2.0;
         let (w, h) = (pm.width() as i32, pm.height() as i32);
         let data = pm.data_mut();
         let (cr, cg, cb, ca) = (color.red(), color.green(), color.blue(), color.alpha());
         let mut caret = x;
         let mut prev = None;
         for c in text.chars() {
-            let id = f.glyph_id(c);
+            let id = sf.glyph_id(c);
             if let Some(p) = prev {
-                caret += f.kern(p, id);
+                caret += sf.kern(p, id);
             }
             let glyph: Glyph = id.with_scale_and_position(PxScale::from(px), point(caret, baseline));
-            caret += f.h_advance(id);
+            caret += sf.h_advance(id);
             prev = Some(id);
             if caret < clip.0 - px || caret - px * 2.0 > clip.1 {
                 continue;
             }
-            let Some(outline) = font.outline_glyph(glyph) else { continue };
+            let Some(outline) = f.outline_glyph(glyph) else { continue };
             let b = outline.px_bounds();
             outline.draw(|gx, gy, cov| {
                 let (px_, py) = (b.min.x as i32 + gx as i32, b.min.y as i32 + gy as i32);
@@ -664,19 +993,56 @@ impl Painter {
         }
     }
 
+    /// text plus a soft shadow when it sits on (almost) no background
+    #[allow(clippy::too_many_arguments)]
+    fn label(pm: &mut Pixmap, st: &Style, f: &FontArc, px: f32, x: f32, y: f32, text: &str, color: Color, clip: (f32, f32)) {
+        if st.shadow && st.bg_opacity < 0.35 {
+            let d = (px * 0.06).max(1.5);
+            Self::text(pm, f, px, x + d, y + d, text, Color::from_rgba8(0, 0, 0, (color.alpha() * 170.0) as u8), clip);
+        }
+        Self::text(pm, f, px, x, y, text, color, clip);
+    }
+
     fn rect(pm: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, r: f32, c: Color) {
         if let Some(p) = rounded(x, y, w, h, r) {
             pm.fill_path(&p, &paint(c), FillRule::Winding, Transform::identity(), None);
         }
     }
 
-    fn corner_pos(&self, corner: Corner, w: f32, h: f32, margin: f32, bottom_reserve: f32) -> (f32, f32) {
+    /// background of an element (shadow, colour, opacity, radius from its style)
+    fn panel(pm: &mut Pixmap, st: &Style, s: f32, x: f32, y: f32, w: f32, h: f32) {
+        if st.bg_opacity <= 0.01 {
+            return;
+        }
+        let r = st.radius * s;
+        if st.shadow {
+            Self::rect(pm, x + 3.0 * s, y + 5.0 * s, w, h, r, Color::from_rgba8(0, 0, 0, (90.0 * st.bg_opacity) as u8));
+        }
+        Self::rect(pm, x, y, w, h, r, rgba(st.bg, st.bg_opacity));
+    }
+
+    /// top-left of a w x h element placed by its style
+    fn place(&self, st: &Style, w: f32, h: f32, margin: f32, res: Reserve) -> (f32, f32) {
         let (pw, ph) = (self.w as f32, self.h as f32);
-        match corner {
-            Corner::TopLeft => (margin, margin),
-            Corner::TopRight => (pw - margin - w, margin),
-            Corner::BottomLeft => (margin, ph - margin - h - bottom_reserve),
-            Corner::BottomRight => (pw - margin - w, ph - margin - h - bottom_reserve),
+        let (top, bottom) = (margin + res.top, margin + res.bottom);
+        let x = margin + (pw - 2.0 * margin - w) * st.corner.h() + st.dx / 100.0 * pw;
+        let y = top + (ph - top - bottom - h) * st.corner.v() + st.dy / 100.0 * ph;
+        (x, y)
+    }
+
+    /// entry animation: slide in from the nearest edge
+    fn slide(corner: Corner, k: f32, w: f32, h: f32, margin: f32) -> (f32, f32) {
+        let d = 1.0 - k;
+        if corner.h() == 0.0 {
+            (-d * (w + margin * 2.0), 0.0)
+        } else if corner.h() == 1.0 {
+            (d * (w + margin * 2.0), 0.0)
+        } else if corner.v() == 0.0 {
+            (0.0, -d * (h + margin * 2.0))
+        } else if corner.v() == 1.0 {
+            (0.0, d * (h + margin * 2.0))
+        } else {
+            (0.0, d * h * 0.4)
         }
     }
 
@@ -685,8 +1051,33 @@ impl Painter {
         let o = &scene.overlays;
         let s = self.s();
         let margin = 48.0 * s;
-        let ticker_h = if o.ticker.enabled { 58.0 * s } else { 0.0 };
+        let ticker_h = if o.ticker.enabled { 58.0 * s * o.ticker.style.scale.clamp(0.5, 2.5) } else { 0.0 };
+        let res = if o.ticker.top { Reserve { top: ticker_h, bottom: 0.0 } } else { Reserve { top: 0.0, bottom: ticker_h } };
 
+        // everything but the ticker and the ink changes at most once a second: keep it
+        let mut still = o.clone();
+        still.ticker.text.clear();
+        still.ticker.speed = 0.0;
+        let key = StaticKey { overlays: still, board: scene.ink.board, tick: tick_text(scene, now, clock), weather: scene.weather.clone() };
+        let entering = self.entering(now);
+        match &self.cache {
+            Some((k, data)) if !entering && *k == key => pm.data_mut().copy_from_slice(data),
+            _ => {
+                self.draw_static(&mut pm, scene, now, clock, margin, res);
+                self.cache = (!entering).then(|| (key, pm.data().to_vec()));
+            }
+        }
+        if o.ticker.enabled {
+            self.draw_ticker(&mut pm, o, now, ticker_h);
+        }
+        self.draw_ink(&mut pm, &scene.ink, now);
+        // premultiplied: the GPU un-premultiplies (PixelFormat::RgbaPremul)
+        pm.take()
+    }
+
+    fn draw_static(&mut self, pm: &mut Pixmap, scene: &Scene, now: f64, clock: LocalTime, margin: f32, res: Reserve) {
+        let o = &scene.overlays;
+        let s = self.s();
         // board first: it covers the program
         match scene.ink.board {
             Board::None => {}
@@ -708,277 +1099,396 @@ impl Painter {
             }
             Board::White => pm.fill(Color::from_rgba8(0xf7, 0xf7, 0xf2, 255)),
         }
-
         if o.logo.enabled && !o.logo.path.is_empty() {
-            self.draw_logo(&mut pm, o, margin, ticker_h);
+            self.draw_logo(pm, o, margin, res);
         }
         if o.info.enabled {
-            self.draw_info(&mut pm, scene, now, clock, margin, ticker_h);
+            self.draw_info(pm, scene, now, clock, margin, res);
         }
         if o.score.enabled {
-            self.draw_score(&mut pm, scene, now, margin);
-        }
-        if o.timer.enabled {
-            self.draw_timer(&mut pm, scene, now, margin, ticker_h);
-        }
-        if o.lower.enabled {
-            self.draw_lower(&mut pm, o, now, margin, ticker_h);
-        }
-        if o.ticker.enabled {
-            self.draw_ticker(&mut pm, o, now, ticker_h);
-        }
-        self.draw_ink(&mut pm, &scene.ink, now);
-
-        // tiny-skia keeps premultiplied colours; the compositor wants straight alpha
-        let mut data = pm.take();
-        for px in data.chunks_exact_mut(4) {
-            let a = px[3];
-            if a != 0 && a != 255 {
-                let k = 255.0 / a as f32;
-                px[0] = (px[0] as f32 * k).min(255.0) as u8;
-                px[1] = (px[1] as f32 * k).min(255.0) as u8;
-                px[2] = (px[2] as f32 * k).min(255.0) as u8;
+            match o.score.layout {
+                ScoreLayout::Bar => self.draw_score_bar(pm, scene, now, margin, res),
+                ScoreLayout::Stacked => self.draw_score_stacked(pm, scene, now, margin, res),
             }
         }
-        data
-    }
-
-    fn draw_logo(&mut self, pm: &mut Pixmap, o: &Overlays, margin: f32, ticker_h: f32) {
-        let target_w = (self.w as f32 * o.logo.size.clamp(2.0, 60.0) / 100.0).round() as u32;
-        if self.logo.as_ref().is_none_or(|(p, w, _)| *p != o.logo.path || *w != target_w) {
-            self.logo = Some((o.logo.path.clone(), target_w, load_logo(&o.logo.path, target_w)));
+        if o.timer.enabled {
+            self.draw_timer(pm, scene, now, margin, res);
         }
-        let Some((_, _, Some(logo))) = &self.logo else { return };
-        let (x, y) = self.corner_pos(o.logo.corner, logo.width() as f32, logo.height() as f32, margin * 0.7, ticker_h);
-        let p = PixmapPaint { opacity: o.logo.opacity.clamp(0.05, 1.0), blend_mode: BlendMode::SourceOver, quality: tiny_skia::FilterQuality::Bilinear };
-        pm.draw_pixmap(x as i32, y as i32, logo.as_ref(), &p, Transform::identity(), None);
+        if o.lower.enabled {
+            self.draw_lower(pm, o, now, margin, res);
+        }
     }
 
-    fn draw_info(&self, pm: &mut Pixmap, scene: &Scene, now: f64, c: LocalTime, margin: f32, ticker_h: f32) {
+    fn draw_logo(&mut self, pm: &mut Pixmap, o: &Overlays, margin: f32, res: Reserve) {
+        let l = &o.logo;
+        let max_w = self.w as f32 * l.size.clamp(2.0, 60.0) / 100.0;
+        let Some((w, h)) = self.image_size(&l.path, max_w, self.h as f32 * 0.6) else { return };
+        let st = Style { corner: l.corner, dx: l.dx, dy: l.dy, ..Default::default() };
+        let (x, y) = self.place(&st, w, h, margin * 0.7, res);
+        self.draw_image(pm, &l.path.clone(), x, y, max_w, self.h as f32 * 0.6, l.opacity);
+    }
+
+    fn draw_info(&mut self, pm: &mut Pixmap, scene: &Scene, now: f64, c: LocalTime, margin: f32, res: Reserve) {
         let o = &scene.overlays;
         let i = &o.info;
-        let s = self.s();
-        // lines: (text, bold, size, colour)
-        let mut lines: Vec<(String, bool, f32, Color)> = vec![];
-        let mut top = String::new();
-        if i.time {
-            top = if i.seconds { format!("{:02}:{:02}:{:02}", c.hour, c.min, c.sec) } else { format!("{:02}:{:02}", c.hour, c.min) };
+        let st = &i.style;
+        let f = self.fonts(&st.font);
+        let s = self.s() * st.scale.clamp(0.4, 3.0);
+        let text = rgba(st.text, 1.0);
+        let soft = rgba(st.text, 0.9);
+        let accent = if is_light(st.bg) || st.bg_opacity < 0.35 { rgba(st.accent, 1.0) } else { rgba(st.accent, 1.0).lighten() };
+        // lines: (text, bold, size, colour, icon)
+        #[derive(PartialEq)]
+        enum Icon {
+            None,
+            Pin,
+            Weather(u32),
         }
-        let weather = if i.weather { scene.weather.as_ref() } else { None };
-        if !top.is_empty() {
-            lines.push((top, true, 46.0 * s, Color::WHITE));
+        let mut lines: Vec<(String, bool, f32, Color, Icon)> = vec![];
+        if i.time {
+            let t = if i.seconds { format!("{:02}:{:02}:{:02}", c.hour, c.min, c.sec) } else { format!("{:02}:{:02}", c.hour, c.min) };
+            lines.push((t, true, 46.0 * s, text, Icon::None));
         }
         if i.date {
-            lines.push((format!("{}, {:02}/{:02}/{}", lunar::weekday_name(c.day, c.month, c.year), c.day, c.month, c.year), false, 23.0 * s, Color::WHITE));
+            lines.push((format!("{}, {:02}/{:02}/{}", lunar::weekday_name(c.day, c.month, c.year), c.day, c.month, c.year), false, 23.0 * s, soft, Icon::None));
         }
         if i.lunar {
-            lines.push((format!("Âm lịch: {}", lunar::describe(c.day, c.month, c.year, true)), false, 21.0 * s, rgba(o.accent, 1.0).lighten()));
+            lines.push((format!("Âm lịch: {}", lunar::describe(c.day, c.month, c.year, true)), false, 21.0 * s, accent, Icon::None));
         }
         if i.location && !i.place.trim().is_empty() {
-            lines.push((i.place.trim().to_string(), false, 21.0 * s, Color::WHITE));
+            lines.push((i.place.trim().to_string(), false, 21.0 * s, soft, Icon::Pin));
         }
-        if let Some(w) = weather {
-            lines.push((format!("{:.0}°C · {} · Ẩm {:.0}%", w.temp_c, w.describe(), w.humidity), false, 21.0 * s, Color::WHITE));
-        } else if i.weather {
-            lines.push(("Đang lấy thời tiết…".into(), false, 19.0 * s, Color::from_rgba8(255, 255, 255, 170)));
+        if i.weather {
+            match &scene.weather {
+                Some(w) => lines.push((format!("{:.0}°C · {} · Ẩm {:.0}%", w.temp_c, w.describe(), w.humidity), false, 21.0 * s, soft, Icon::Weather(w.code))),
+                None => lines.push(("Đang lấy thời tiết…".into(), false, 19.0 * s, rgba(st.text, 0.65), Icon::None)),
+            }
         }
         if lines.is_empty() {
             return;
         }
         let pad = 18.0 * s;
-        let bar = 7.0 * s;
+        let bar = if st.bg_opacity > 0.01 { 7.0 * s } else { 0.0 };
         let icon = 26.0 * s;
         let gap = 4.0 * s;
-        let text_w = lines.iter().enumerate().map(|(n, (t, b, px, _))| self.text_width(*b, *px, t) + if self.line_has_icon(i, weather.is_some(), n, &lines) { icon } else { 0.0 }).fold(0.0, f32::max);
+        let text_w = lines.iter().map(|(t, b, px, _, ic)| Self::text_width(f.get(*b), *px, t) + if *ic != Icon::None { icon } else { 0.0 }).fold(0.0, f32::max);
         let box_w = text_w + pad * 2.0 + bar;
         let box_h = lines.iter().map(|l| l.2 * 1.22 + gap).sum::<f32>() + pad * 2.0 - gap;
         let k = self.enter("info", now);
-        let (mut x, y) = self.corner_pos(i.corner, box_w, box_h, margin, ticker_h);
-        let left = matches!(i.corner, Corner::TopLeft | Corner::BottomLeft);
-        x += if left { -(1.0 - k) * (box_w + margin) } else { (1.0 - k) * (box_w + margin) };
-        Self::rect(pm, x, y, box_w, box_h, 10.0 * s, rgba(o.panel, 0.88));
-        Self::rect(pm, x, y, bar, box_h, 3.0 * s, rgba(o.accent, 1.0));
+        let (x0, y0) = self.place(st, box_w, box_h, margin, res);
+        let (ox, oy) = Self::slide(st.corner, k, box_w, box_h, margin);
+        let (x, y) = (x0 + ox, y0 + oy);
+        Self::panel(pm, st, s, x, y, box_w, box_h);
+        if bar > 0.0 {
+            Self::rect(pm, x, y, bar, box_h, (st.radius * s).min(3.0 * s), rgba(st.accent, 1.0));
+        }
+        // right-anchored panels align their text to the right
+        let right = st.corner.h() == 1.0 && st.bg_opacity <= 0.01;
         let mut ty = y + pad;
-        for (n, (t, b, px, col)) in lines.iter().enumerate() {
-            let mut tx = x + bar + pad;
-            if self.line_has_icon(i, weather.is_some(), n, &lines) {
-                let cy = ty + px * 0.62;
-                if t.contains("°C") {
-                    if let Some(w) = weather {
-                        draw_weather_icon(pm, tx + icon * 0.38, cy, icon * 0.42, w.code);
-                    }
-                } else {
-                    draw_pin(pm, tx + icon * 0.35, cy, icon * 0.32, o.accent);
+        for (t, b, px, col, ic) in &lines {
+            let lw = Self::text_width(f.get(*b), *px, t) + if *ic != Icon::None { icon } else { 0.0 };
+            let mut tx = if right { x + box_w - pad - lw } else { x + bar + pad };
+            let cy = ty + px * 0.6;
+            match ic {
+                Icon::Pin => {
+                    draw_pin(pm, tx + icon * 0.35, cy, icon * 0.32, st.accent);
+                    tx += icon;
                 }
-                tx += icon;
+                Icon::Weather(code) => {
+                    draw_weather_icon(pm, tx + icon * 0.38, cy, icon * 0.42, *code);
+                    tx += icon;
+                }
+                Icon::None => {}
             }
-            self.text(pm, *b, *px, tx, ty, t, *col, (0.0, f32::MAX));
+            Self::label(pm, st, f.get(*b), *px, tx, ty, t, *col, (0.0, f32::MAX));
             ty += px * 1.22 + gap;
         }
     }
 
-    /// location and weather lines carry an icon
-    fn line_has_icon(&self, i: &Info, has_weather: bool, n: usize, lines: &[(String, bool, f32, Color)]) -> bool {
-        let t = &lines[n].0;
-        (i.location && t == i.place.trim()) || (has_weather && t.contains("°C"))
+    /// "Hiệp 1 · 23:15 +2" under the score
+    fn score_sub(scene: &Scene, now: f64) -> String {
+        let sc = &scene.overlays.score;
+        let mut parts: Vec<String> = vec![];
+        if !sc.period.trim().is_empty() {
+            parts.push(sc.period.trim().to_string());
+        }
+        if sc.clock {
+            let mut t = scene.match_clock.match_display(sc, now);
+            if !sc.added.trim().is_empty() {
+                t = format!("{t}  {}", sc.added.trim());
+            }
+            parts.push(t);
+        }
+        parts.join("  ·  ")
     }
 
-    fn draw_score(&self, pm: &mut Pixmap, scene: &Scene, now: f64, margin: f32) {
-        let o = &scene.overlays;
-        let sc = &o.score;
-        let s = self.s();
+    fn draw_score_bar(&mut self, pm: &mut Pixmap, scene: &Scene, now: f64, margin: f32, res: Reserve) {
+        let sc = scene.overlays.score.clone();
+        let st = &sc.style;
+        let f = self.fonts(&st.font);
+        let s = self.s() * st.scale.clamp(0.4, 3.0);
         let h = 64.0 * s;
         let name_px = 30.0 * s;
         let score_px = 42.0 * s;
-        let name_w = self.text_width(true, name_px, &sc.team_a).max(self.text_width(true, name_px, &sc.team_b)).max(120.0 * s) + 44.0 * s;
-        let score_w = (self.text_width(true, score_px, &sc.score_a.to_string()).max(self.text_width(true, score_px, &sc.score_b.to_string())) + 34.0 * s).max(70.0 * s);
+        let logo_box = h * 0.74;
+        let has_logo = [!sc.logo_a.trim().is_empty(), !sc.logo_b.trim().is_empty()];
+        let logo_room = if has_logo[0] || has_logo[1] { logo_box + 12.0 * s } else { 0.0 };
+        let name_w = Self::text_width(&f.bold, name_px, &sc.team_a).max(Self::text_width(&f.bold, name_px, &sc.team_b)).max(110.0 * s) + 44.0 * s + logo_room;
+        let score_w = (Self::text_width(&f.bold, score_px, &sc.score_a.to_string()).max(Self::text_width(&f.bold, score_px, &sc.score_b.to_string())) + 34.0 * s).max(70.0 * s);
         let total = name_w * 2.0 + score_w * 2.0 + 6.0 * s;
+        // competition strip on top
+        let league_px = 20.0 * s;
+        let has_league = !sc.league.trim().is_empty() || !sc.league_logo.trim().is_empty();
+        let league_h = if has_league { 34.0 * s } else { 0.0 };
+        let sub = Self::score_sub(scene, now);
+        let sub_px = 22.0 * s;
+        let sub_h = if sub.is_empty() { 0.0 } else { sub_px * 1.5 };
+        let block_h = league_h + h + sub_h;
         let k = self.enter("score", now);
-        let x0 = (self.w as f32 - total) / 2.0;
-        let y0 = margin * 0.6 - (1.0 - k) * (h + margin);
-        // shadow + panel
-        Self::rect(pm, x0 + 3.0 * s, y0 + 4.0 * s, total, h, 10.0 * s, Color::from_rgba8(0, 0, 0, 90));
-        Self::rect(pm, x0, y0, total, h, 10.0 * s, rgba(o.panel, 0.95));
+        let (x0, y0) = self.place(st, total, block_h, margin * 0.6, res);
+        let (ox, oy) = Self::slide(st.corner, k, total, block_h, margin);
+        let (x0, y0) = (x0 + ox, y0 + oy);
+        if has_league {
+            let lw_logo = self.image_size(&sc.league_logo, league_h * 1.6, league_h * 0.8).map(|(w, _)| w + 8.0 * s).unwrap_or(0.0);
+            let lw = Self::text_width(&f.bold, league_px, sc.league.trim()) + lw_logo + 32.0 * s;
+            let lx = x0 + (total - lw) / 2.0;
+            Self::rect(pm, lx, y0, lw, league_h + st.radius * s, st.radius * s, rgba(st.accent, 1.0));
+            let mut tx = lx + 16.0 * s;
+            if lw_logo > 0.0 {
+                let (iw, ih) = self.image_size(&sc.league_logo, league_h * 1.6, league_h * 0.8).unwrap_or((0.0, 0.0));
+                self.draw_image(pm, &sc.league_logo, tx, y0 + (league_h - ih) / 2.0, league_h * 1.6, league_h * 0.8, 1.0);
+                tx += iw + 8.0 * s;
+            }
+            Self::text(pm, &f.bold, league_px, tx, y0 + (league_h - league_px * 1.2) / 2.0, sc.league.trim(), rgba(on(st.accent), 1.0), (0.0, f32::MAX));
+        }
+        let y = y0 + league_h;
+        Self::panel(pm, st, s, x0, y, total, h);
         // team colour strips
-        Self::rect(pm, x0, y0 + h - 7.0 * s, name_w, 7.0 * s, 0.0, rgba(sc.color_a, 1.0));
-        Self::rect(pm, x0 + total - name_w, y0 + h - 7.0 * s, name_w, 7.0 * s, 0.0, rgba(sc.color_b, 1.0));
-        // names
-        let ty = y0 + (h - 7.0 * s - name_px * 1.2) / 2.0;
-        let wa = self.text_width(true, name_px, &sc.team_a);
-        self.text(pm, true, name_px, x0 + (name_w - wa) / 2.0, ty, &sc.team_a, Color::WHITE, (0.0, f32::MAX));
-        let wb = self.text_width(true, name_px, &sc.team_b);
-        self.text(pm, true, name_px, x0 + total - name_w + (name_w - wb) / 2.0, ty, &sc.team_b, Color::WHITE, (0.0, f32::MAX));
+        Self::rect(pm, x0, y + h - 7.0 * s, name_w, 7.0 * s, 0.0, rgba(sc.color_a, 1.0));
+        Self::rect(pm, x0 + total - name_w, y + h - 7.0 * s, name_w, 7.0 * s, 0.0, rgba(sc.color_b, 1.0));
+        // logos + names
+        let ty = y + (h - 7.0 * s - name_px * 1.2) / 2.0;
+        let text = rgba(st.text, 1.0);
+        for (n, (name, logo)) in [(&sc.team_a, &sc.logo_a), (&sc.team_b, &sc.logo_b)].into_iter().enumerate() {
+            let area_x = if n == 0 { x0 } else { x0 + total - name_w };
+            let mut nx0 = area_x;
+            let mut nw = name_w;
+            if has_logo[n] {
+                if let Some((iw, ih)) = self.image_size(logo, logo_box, logo_box) {
+                    let lx = if n == 0 { area_x + 12.0 * s + (logo_box - iw) / 2.0 } else { area_x + name_w - 12.0 * s - logo_box + (logo_box - iw) / 2.0 };
+                    self.draw_image(pm, logo, lx, y + (h - 7.0 * s - ih) / 2.0, logo_box, logo_box, 1.0);
+                }
+                nw -= logo_room;
+                if n == 0 {
+                    nx0 += logo_room;
+                }
+            }
+            let tw = Self::text_width(&f.bold, name_px, name);
+            Self::label(pm, st, &f.bold, name_px, nx0 + (nw - tw) / 2.0, ty, name, text, (0.0, f32::MAX));
+        }
         // scores
         let sx = x0 + name_w;
-        Self::rect(pm, sx, y0, score_w * 2.0 + 6.0 * s, h, 0.0, rgba(o.accent, 1.0));
-        Self::rect(pm, sx + score_w, y0 + 10.0 * s, 6.0 * s, h - 20.0 * s, 0.0, rgba(o.panel, 0.6));
+        Self::rect(pm, sx, y, score_w * 2.0 + 6.0 * s, h, 0.0, rgba(st.accent, 1.0));
+        Self::rect(pm, sx + score_w, y + 10.0 * s, 6.0 * s, h - 20.0 * s, 0.0, rgba(st.bg, 0.6));
+        let score_col = rgba(on(st.accent), 1.0);
         for (n, v) in [sc.score_a, sc.score_b].iter().enumerate() {
             let t = v.to_string();
-            let tw = self.text_width(true, score_px, &t);
+            let tw = Self::text_width(&f.bold, score_px, &t);
             let cx = sx + n as f32 * (score_w + 6.0 * s) + (score_w - tw) / 2.0;
-            self.text(pm, true, score_px, cx, y0 + (h - score_px * 1.2) / 2.0, &t, Color::WHITE, (0.0, f32::MAX));
+            Self::text(pm, &f.bold, score_px, cx, y + (h - score_px * 1.2) / 2.0, &t, score_col, (0.0, f32::MAX));
         }
         // period / clock under the middle
-        let mut sub = sc.period.trim().to_string();
-        if sc.clock {
-            let (t, _, _) = scene.timer.display(&o.timer, now);
-            sub = if sub.is_empty() { t } else { format!("{sub}  ·  {t}") };
-        }
         if !sub.is_empty() {
-            let px = 22.0 * s;
-            let tw = self.text_width(true, px, &sub) + 28.0 * s;
+            let tw = Self::text_width(&f.bold, sub_px, &sub) + 28.0 * s;
             let bx = x0 + (total - tw) / 2.0;
-            Self::rect(pm, bx, y0 + h - 2.0 * s, tw, px * 1.5, 6.0 * s, Color::from_rgba8(255, 255, 255, 240));
-            self.text(pm, true, px, bx + 14.0 * s, y0 + h - 2.0 * s + px * 0.14, &sub, rgba(NAVY_TEXT, 1.0), (0.0, f32::MAX));
+            Self::rect(pm, bx, y + h - 2.0 * s, tw, sub_h, 6.0 * s, rgba(st.text, 0.96));
+            Self::text(pm, &f.bold, sub_px, bx + 14.0 * s, y + h - 2.0 * s + (sub_h - sub_px * 1.2) / 2.0, &sub, rgba(st.bg, 1.0), (0.0, f32::MAX));
         }
     }
 
-    fn draw_timer(&self, pm: &mut Pixmap, scene: &Scene, now: f64, margin: f32, ticker_h: f32) {
+    fn draw_score_stacked(&mut self, pm: &mut Pixmap, scene: &Scene, now: f64, margin: f32, res: Reserve) {
+        let sc = scene.overlays.score.clone();
+        let st = &sc.style;
+        let f = self.fonts(&st.font);
+        let s = self.s() * st.scale.clamp(0.4, 3.0);
+        let row_h = 50.0 * s;
+        let name_px = 27.0 * s;
+        let score_px = 33.0 * s;
+        let strip = 8.0 * s;
+        let logo_box = row_h * 0.72;
+        let has_logo = !sc.logo_a.trim().is_empty() || !sc.logo_b.trim().is_empty();
+        let logo_room = if has_logo { logo_box + 10.0 * s } else { 0.0 };
+        let names_w = Self::text_width(&f.bold, name_px, &sc.team_a).max(Self::text_width(&f.bold, name_px, &sc.team_b));
+        let score_w = (Self::text_width(&f.bold, score_px, &sc.score_a.to_string()).max(Self::text_width(&f.bold, score_px, &sc.score_b.to_string())) + 30.0 * s).max(56.0 * s);
+        let league_px = 19.0 * s;
+        let has_league = !sc.league.trim().is_empty() || !sc.league_logo.trim().is_empty();
+        let head_h = if has_league { 34.0 * s } else { 0.0 };
+        let sub = Self::score_sub(scene, now);
+        let sub_px = 20.0 * s;
+        let sub_h = if sub.is_empty() { 0.0 } else { sub_px * 1.6 };
+        let league_logo_w = if has_league { self.image_size(&sc.league_logo, head_h * 1.6, head_h * 0.78).map(|(w, _)| w + 8.0 * s).unwrap_or(0.0) } else { 0.0 };
+        let w = (strip + 14.0 * s + logo_room + names_w + 24.0 * s + score_w).max(Self::text_width(&f.bold, league_px, sc.league.trim()) + league_logo_w + 30.0 * s).max(Self::text_width(&f.bold, sub_px, &sub) + 30.0 * s).max(220.0 * s);
+        let total_h = head_h + row_h * 2.0 + 2.0 * s + sub_h;
+        let k = self.enter("score", now);
+        let (x0, y0) = self.place(st, w, total_h, margin * 0.6, res);
+        let (ox, oy) = Self::slide(st.corner, k, w, total_h, margin);
+        let (x, y) = (x0 + ox, y0 + oy);
+        Self::panel(pm, st, s, x, y, w, total_h);
+        let r = st.radius * s;
+        if has_league {
+            Self::rect(pm, x, y, w, head_h + r, r, rgba(st.accent, 1.0));
+            Self::rect(pm, x, y + head_h, w, r, 0.0, rgba(st.bg, st.bg_opacity.max(0.9)));
+            let mut tx = x + 14.0 * s;
+            if league_logo_w > 0.0 {
+                let (iw, ih) = self.image_size(&sc.league_logo, head_h * 1.6, head_h * 0.78).unwrap_or((0.0, 0.0));
+                self.draw_image(pm, &sc.league_logo, tx, y + (head_h - ih) / 2.0, head_h * 1.6, head_h * 0.78, 1.0);
+                tx += iw + 8.0 * s;
+            }
+            Self::text(pm, &f.bold, league_px, tx, y + (head_h - league_px * 1.2) / 2.0, sc.league.trim(), rgba(on(st.accent), 1.0), (0.0, f32::MAX));
+        }
+        let text = rgba(st.text, 1.0);
+        for (n, (name, score, color, logo)) in [(&sc.team_a, sc.score_a, sc.color_a, &sc.logo_a), (&sc.team_b, sc.score_b, sc.color_b, &sc.logo_b)].into_iter().enumerate() {
+            let ry = y + head_h + n as f32 * (row_h + 2.0 * s);
+            Self::rect(pm, x, ry, strip, row_h, 0.0, rgba(color, 1.0));
+            let mut tx = x + strip + 14.0 * s;
+            if has_logo {
+                if let Some((iw, ih)) = self.image_size(logo, logo_box, logo_box) {
+                    self.draw_image(pm, logo, tx + (logo_box - iw) / 2.0, ry + (row_h - ih) / 2.0, logo_box, logo_box, 1.0);
+                }
+                tx += logo_room;
+            }
+            Self::label(pm, st, &f.bold, name_px, tx, ry + (row_h - name_px * 1.2) / 2.0, name, text, (0.0, f32::MAX));
+            // score box on the right
+            let bx = x + w - score_w;
+            Self::rect(pm, bx, ry, score_w, row_h, 0.0, rgba(st.accent, 1.0));
+            let t = score.to_string();
+            let tw = Self::text_width(&f.bold, score_px, &t);
+            Self::text(pm, &f.bold, score_px, bx + (score_w - tw) / 2.0, ry + (row_h - score_px * 1.2) / 2.0, &t, rgba(on(st.accent), 1.0), (0.0, f32::MAX));
+        }
+        if !sub.is_empty() {
+            let sy = y + head_h + row_h * 2.0 + 2.0 * s;
+            Self::rect(pm, x, sy, w, sub_h, r.min(sub_h / 2.0), rgba(st.text, 0.96));
+            let tw = Self::text_width(&f.bold, sub_px, &sub);
+            Self::text(pm, &f.bold, sub_px, x + (w - tw) / 2.0, sy + (sub_h - sub_px * 1.2) / 2.0, &sub, rgba(st.bg, 1.0), (0.0, f32::MAX));
+        }
+    }
+
+    fn draw_timer(&mut self, pm: &mut Pixmap, scene: &Scene, now: f64, margin: f32, res: Reserve) {
         let o = &scene.overlays;
         let t = &o.timer;
-        let s = self.s();
+        let st = &t.style;
+        let f = self.fonts(&st.font);
+        let s = self.s() * st.scale.clamp(0.4, 3.0);
         let (text, warn, done) = scene.timer.display(t, now);
         let flash_off = done && (now * 2.0) as i64 % 2 == 1;
         let shown = if done { "HẾT GIỜ".to_string() } else { text };
-        let accent = if warn || done { [0xe5, 0x29, 0x3f] } else { o.accent };
-        if t.big {
-            let px = 190.0 * s;
-            let tw = self.text_width(true, px, &shown);
-            let lw = self.text_width(false, 40.0 * s, &t.label);
-            let bw = tw.max(lw) + 120.0 * s;
-            let bh = px * 1.25 + if t.label.is_empty() { 0.0 } else { 60.0 * s } + 40.0 * s;
-            let (x, y) = ((self.w as f32 - bw) / 2.0, (self.h as f32 - bh) / 2.0);
-            Self::rect(pm, x, y, bw, bh, 24.0 * s, rgba(o.panel, 0.9));
-            Self::rect(pm, x, y + bh - 10.0 * s, bw, 10.0 * s, 0.0, rgba(accent, 1.0));
-            let mut ty = y + 20.0 * s;
-            if !t.label.is_empty() {
-                self.text(pm, false, 40.0 * s, x + (bw - lw) / 2.0, ty, &t.label, Color::from_rgba8(255, 255, 255, 220), (0.0, f32::MAX));
-                ty += 60.0 * s;
-            }
-            if !flash_off {
-                self.text(pm, true, px, x + (bw - tw) / 2.0, ty, &shown, if warn || done { rgba(accent, 1.0).lighten() } else { Color::WHITE }, (0.0, f32::MAX));
+        let accent = if warn || done { [0xe5, 0x29, 0x3f] } else { st.accent };
+        let digits = if warn || done {
+            if is_light(st.bg) && st.bg_opacity > 0.35 {
+                rgba(accent, 1.0)
+            } else {
+                rgba(accent, 1.0).lighten()
             }
         } else {
-            let px = 52.0 * s;
-            let label_px = 20.0 * s;
-            let tw = self.text_width(true, px, &shown).max(self.text_width(true, px, "00:00"));
-            let lw = if t.label.is_empty() { 0.0 } else { self.text_width(false, label_px, &t.label) };
-            let bw = tw.max(lw) + 44.0 * s;
-            let bh = px * 1.2 + if lw > 0.0 { label_px * 1.3 } else { 0.0 } + 24.0 * s;
-            let (x, y) = self.corner_pos(t.corner, bw, bh, margin, ticker_h);
-            Self::rect(pm, x, y, bw, bh, 10.0 * s, rgba(o.panel, 0.9));
-            Self::rect(pm, x, y + bh - 6.0 * s, bw, 6.0 * s, 0.0, rgba(accent, 1.0));
-            let mut ty = y + 10.0 * s;
-            if lw > 0.0 {
-                self.text(pm, false, label_px, x + (bw - lw) / 2.0, ty, &t.label, Color::from_rgba8(255, 255, 255, 210), (0.0, f32::MAX));
-                ty += label_px * 1.3;
-            }
-            if !flash_off {
-                let w = self.text_width(true, px, &shown);
-                self.text(pm, true, px, x + (bw - w) / 2.0, ty, &shown, if warn || done { rgba(accent, 1.0).lighten() } else { Color::WHITE }, (0.0, f32::MAX));
-            }
+            rgba(st.text, 1.0)
+        };
+        let (px, label_px, pad) = if t.big { (190.0 * s, 40.0 * s, 60.0 * s) } else { (52.0 * s, 20.0 * s, 22.0 * s) };
+        let tw = Self::text_width(&f.bold, px, &shown).max(Self::text_width(&f.bold, px, "00:00"));
+        let lw = if t.label.is_empty() { 0.0 } else { Self::text_width(&f.regular, label_px, &t.label) };
+        let bw = tw.max(lw) + pad * 2.0;
+        let bh = px * 1.2 + if lw > 0.0 { label_px * 1.4 } else { 0.0 } + if t.big { 50.0 * s } else { 24.0 * s };
+        let k = self.enter("timer", now);
+        let (x0, y0) = self.place(st, bw, bh, margin, res);
+        let (ox, oy) = Self::slide(st.corner, k, bw, bh, margin);
+        let (x, y) = (x0 + ox, y0 + oy);
+        Self::panel(pm, st, s, x, y, bw, bh);
+        let line = if t.big { 10.0 * s } else { 6.0 * s };
+        if st.bg_opacity > 0.01 {
+            Self::rect(pm, x, y + bh - line, bw, line, 0.0, rgba(accent, 1.0));
+        }
+        let mut ty = y + if t.big { 22.0 * s } else { 10.0 * s };
+        if lw > 0.0 {
+            Self::label(pm, st, &f.regular, label_px, x + (bw - lw) / 2.0, ty, &t.label, rgba(st.text, 0.85), (0.0, f32::MAX));
+            ty += label_px * 1.4;
+        }
+        if !flash_off {
+            let w = Self::text_width(&f.bold, px, &shown);
+            Self::label(pm, st, &f.bold, px, x + (bw - w) / 2.0, ty, &shown, digits, (0.0, f32::MAX));
         }
     }
 
-    fn draw_lower(&self, pm: &mut Pixmap, o: &Overlays, now: f64, margin: f32, ticker_h: f32) {
+    fn draw_lower(&mut self, pm: &mut Pixmap, o: &Overlays, now: f64, margin: f32, res: Reserve) {
         let l = &o.lower;
-        let s = self.s();
+        let st = &l.style;
+        let f = self.fonts(&st.font);
+        let s = self.s() * st.scale.clamp(0.4, 3.0);
         let name_px = 46.0 * s;
         let title_px = 27.0 * s;
-        let nw = self.text_width(true, name_px, &l.name) + 56.0 * s;
-        let tw = if l.title.trim().is_empty() { 0.0 } else { self.text_width(false, title_px, &l.title) + 56.0 * s };
+        let nw = Self::text_width(&f.bold, name_px, &l.name) + 56.0 * s;
+        let tw = if l.title.trim().is_empty() { 0.0 } else { Self::text_width(&f.regular, title_px, &l.title) + 56.0 * s };
         let name_h = name_px * 1.55;
         let title_h = if tw > 0.0 { title_px * 1.6 } else { 0.0 };
-        let k = self.enter("lower", now);
-        let x = margin + 10.0 * s;
-        let y = self.h as f32 - margin * 1.3 - ticker_h - name_h - title_h;
-        // slide in from the left, clipped by a growing width
-        let grow = k;
         let bar = 12.0 * s;
-        Self::rect(pm, x, y, bar, (name_h + title_h) * grow.max(0.01), 0.0, rgba(o.accent, 1.0));
+        let total_w = bar + nw.max(tw);
+        let k = self.enter("lower", now);
+        let (x, y) = self.place(st, total_w, name_h + title_h, margin + 10.0 * self.s(), Reserve { top: res.top, bottom: res.bottom + margin * 0.3 });
+        // the bars grow out of the accent bar
+        let grow = k;
+        let r = st.radius * s;
+        Self::rect(pm, x, y, bar, (name_h + title_h) * grow.max(0.01), r.min(bar / 2.0), rgba(st.accent, 1.0));
         let w1 = nw * grow;
-        Self::rect(pm, x + bar, y, w1, name_h, 0.0, rgba(o.panel, 0.95));
-        self.text(pm, true, name_px, x + bar + 28.0 * s - (1.0 - grow) * nw, y + (name_h - name_px * 1.2) / 2.0, &l.name, Color::WHITE, (x + bar, x + bar + w1));
+        if st.shadow && st.bg_opacity > 0.01 {
+            let shade = Color::from_rgba8(0, 0, 0, (70.0 * st.bg_opacity) as u8);
+            Self::rect(pm, x + bar + 3.0 * s, y + 5.0 * s, w1, name_h, r, shade);
+            if tw > 0.0 {
+                Self::rect(pm, x + bar + 3.0 * s, y + name_h + 5.0 * s, tw * grow, title_h, r, shade);
+            }
+        }
+        Self::rect(pm, x + bar, y, w1, name_h, r, rgba(st.bg, st.bg_opacity.max(0.0)));
+        Self::label(pm, st, &f.bold, name_px, x + bar + 28.0 * s - (1.0 - grow) * nw, y + (name_h - name_px * 1.2) / 2.0, &l.name, rgba(st.text, 1.0), (x + bar, x + bar + w1));
         if tw > 0.0 {
             let w2 = tw * grow;
-            Self::rect(pm, x + bar, y + name_h, w2, title_h, 0.0, Color::from_rgba8(255, 255, 255, 245));
-            self.text(pm, false, title_px, x + bar + 28.0 * s - (1.0 - grow) * tw, y + name_h + (title_h - title_px * 1.2) / 2.0, &l.title, rgba(NAVY_TEXT, 1.0), (x + bar, x + bar + w2));
+            Self::rect(pm, x + bar, y + name_h, w2, title_h, r, rgba(l.title_bg, if st.bg_opacity <= 0.01 { 0.0 } else { 0.96 }));
+            Self::label(pm, st, &f.regular, title_px, x + bar + 28.0 * s - (1.0 - grow) * tw, y + name_h + (title_h - title_px * 1.2) / 2.0, &l.title, rgba(l.title_text, 1.0), (x + bar, x + bar + w2));
         }
     }
 
-    fn draw_ticker(&self, pm: &mut Pixmap, o: &Overlays, now: f64, h: f32) {
+    fn draw_ticker(&mut self, pm: &mut Pixmap, o: &Overlays, now: f64, h: f32) {
         let t = &o.ticker;
-        let s = self.s();
-        let y = self.h as f32 - h;
+        let st = &t.style;
+        let f = self.fonts(&st.font);
+        let s = self.s() * st.scale.clamp(0.5, 2.5);
+        let y = if t.top { 0.0 } else { self.h as f32 - h };
         let w = self.w as f32;
-        Self::rect(pm, 0.0, y, w, h, 0.0, rgba(o.panel, 0.95));
+        Self::rect(pm, 0.0, y, w, h, 0.0, rgba(st.bg, st.bg_opacity.max(0.05)));
         let label_px = 26.0 * s;
-        let lw = if t.label.trim().is_empty() { 0.0 } else { self.text_width(true, label_px, &t.label) + 44.0 * s };
+        let lw = if t.label.trim().is_empty() { 0.0 } else { Self::text_width(&f.bold, label_px, &t.label) + 44.0 * s };
         let px = 28.0 * s;
         let text = t.text.trim();
         if !text.is_empty() {
             let gap = 120.0 * s;
-            let item = self.text_width(false, px, text) + gap;
-            let offset = ((now * t.speed.clamp(20.0, 600.0) as f64 * s as f64) % item as f64) as f32;
+            let item = Self::text_width(&f.regular, px, text) + gap;
+            let offset = ((now * t.speed.clamp(20.0, 600.0) as f64 * self.s() as f64) % item as f64) as f32;
             let mut x = w - offset;
             // start beyond the right edge, repeat leftwards to fill
             while x > lw {
                 x -= item;
             }
             while x < w {
-                self.text(pm, false, px, x, y + (h - px * 1.2) / 2.0, text, Color::WHITE, (lw, w));
+                Self::text(pm, &f.regular, px, x, y + (h - px * 1.2) / 2.0, text, rgba(st.text, 1.0), (lw, w));
                 // separator dot
                 if let Some(p) = PathBuilder::from_circle(x + item - gap / 2.0, y + h / 2.0, 5.0 * s) {
-                    pm.fill_path(&p, &paint(rgba(o.accent, 1.0)), FillRule::Winding, Transform::identity(), None);
+                    pm.fill_path(&p, &paint(rgba(st.accent, 1.0)), FillRule::Winding, Transform::identity(), None);
                 }
                 x += item;
             }
         }
         if lw > 0.0 {
-            Self::rect(pm, 0.0, y, lw, h, 0.0, rgba(o.accent, 1.0));
-            self.text(pm, true, label_px, 22.0 * s, y + (h - label_px * 1.2) / 2.0, &t.label, Color::WHITE, (0.0, f32::MAX));
+            Self::rect(pm, 0.0, y, lw, h, 0.0, rgba(st.accent, 1.0));
+            Self::text(pm, &f.bold, label_px, 22.0 * s, y + (h - label_px * 1.2) / 2.0, &t.label, rgba(on(st.accent), 1.0), (0.0, f32::MAX));
         }
-        Self::rect(pm, 0.0, y, w, 3.0 * s, 0.0, rgba(o.accent, 1.0));
+        let edge = if t.top { y + h - 3.0 * s } else { y };
+        Self::rect(pm, 0.0, edge, w, 3.0 * s, 0.0, rgba(st.accent, 1.0));
     }
 
     fn draw_ink(&self, pm: &mut Pixmap, ink: &Ink, now: f64) {
@@ -1202,13 +1712,14 @@ fn draw_weather_icon(pm: &mut Pixmap, x: f32, y: f32, r: f32, code: u32) {
     }
 }
 
-/// logo file scaled to `width` px, premultiplied for tiny-skia
-fn load_logo(path: &str, width: u32) -> Option<Pixmap> {
+/// picture file scaled to fit max_w x max_h, premultiplied for tiny-skia
+fn load_image(path: &str, max_w: u32, max_h: u32) -> Option<Pixmap> {
     let img = image::open(path).ok()?.to_rgba8();
-    if img.width() == 0 || width == 0 {
+    if img.width() == 0 || img.height() == 0 || max_w == 0 || max_h == 0 {
         return None;
     }
-    let height = ((img.height() as f32 * width as f32 / img.width() as f32).round() as u32).max(1);
+    let k = (max_w as f32 / img.width() as f32).min(max_h as f32 / img.height() as f32);
+    let (width, height) = (((img.width() as f32 * k).round() as u32).max(1), ((img.height() as f32 * k).round() as u32).max(1));
     let img = image::imageops::resize(&img, width, height, image::imageops::FilterType::Triangle);
     let mut data = img.into_raw();
     for px in data.chunks_exact_mut(4) {
@@ -1242,7 +1753,7 @@ mod tests {
         ink.strokes.push(InkStroke { tool: Tool::Highlighter, color: [255, 230, 0], width: 8.0, points: vec![[0.2, 0.3], [0.7, 0.3]] });
         ink.tool = Tool::Laser;
         ink.cursor = Some([0.7, 0.5]);
-        Scene { overlays: o, timer: TimerRun::default(), weather: Some(Weather { temp_c: 28.4, code: 2, humidity: 70.0, wind_kmh: 8.0 }), ink }
+        Scene { overlays: o, timer: TimerRun::default(), match_clock: TimerRun { started: None, accumulated: 1395.0 }, weather: Some(Weather { temp_c: 28.4, code: 2, humidity: 70.0, wind_kmh: 8.0 }), ink }
     }
 
     #[test]
@@ -1261,6 +1772,59 @@ mod tests {
         if std::env::var("OVERLAY_PNG").is_ok() {
             image::RgbaImage::from_raw(1280, 720, data).unwrap().save(std::env::var("OVERLAY_PNG").unwrap()).unwrap();
         }
+    }
+
+    #[test]
+    fn styles_layouts_and_cache() {
+        let dir = std::env::temp_dir().join(format!("hds-ov-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let logo = |name: &str, c: [u8; 3]| {
+            let p = dir.join(name);
+            image::RgbaImage::from_fn(64, 64, |x, y| if (x as i32 - 32).pow(2) + (y as i32 - 32).pow(2) < 900 { image::Rgba([c[0], c[1], c[2], 255]) } else { image::Rgba([0, 0, 0, 0]) }).save(&p).unwrap();
+            p.to_string_lossy().to_string()
+        };
+        let mut s = sample();
+        s.ink = Ink::default();
+        let sc = &mut s.overlays.score;
+        sc.logo_a = logo("a.png", [255, 200, 0]);
+        sc.logo_b = logo("b.png", [0, 200, 255]);
+        sc.league = "V-League 2026".into();
+        sc.league_logo = logo("l.png", [255, 255, 255]);
+        sc.added = "+3".into();
+        for theme in Theme::ALL {
+            s.overlays.apply_theme(theme);
+            for layout in [ScoreLayout::Bar, ScoreLayout::Stacked] {
+                s.overlays.score.layout = layout;
+                s.overlays.score.style.corner = if layout == ScoreLayout::Bar { Corner::TopCenter } else { Corner::TopRight };
+                let mut p = Painter::new(1280, 720);
+                p.animating(&s, 0.0);
+                let a = p.render(&s, 10.0, local_now());
+                // second frame comes from the static cache: identical
+                let b = p.render(&s, 10.0, local_now());
+                assert_eq!(a, b);
+                assert!(p.cache.is_some());
+                if let Ok(dir) = std::env::var("OVERLAY_DIR") {
+                    let mut img = image::RgbaImage::from_raw(1280, 720, a).unwrap();
+                    // checkerboard under the overlay to see it
+                    for (x, y, px) in img.enumerate_pixels_mut() {
+                        let bg = if (x / 40 + y / 40) % 2 == 0 { 90u16 } else { 140 };
+                        let al = px[3] as u16;
+                        for c in 0..3 {
+                            px[c] = (px[c] as u16 + bg * (255 - al) / 255).min(255) as u8;
+                        }
+                        px[3] = 255;
+                    }
+                    img.save(format!("{dir}/{theme:?}-{layout:?}.png")).unwrap();
+                }
+            }
+        }
+        // a nudged element moves
+        let mut p = Painter::new(640, 360);
+        let st = Style { corner: Corner::Center, dx: 10.0, dy: -10.0, ..Default::default() };
+        let (x, y) = p.place(&st, 100.0, 50.0, 10.0, Reserve::default());
+        assert!((x - (270.0 + 64.0)).abs() < 0.5 && (y - (155.0 - 36.0)).abs() < 0.5, "{x} {y}");
+        assert!(p.image("/nope.png", 10.0, 10.0).is_none());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

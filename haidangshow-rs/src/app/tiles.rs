@@ -67,10 +67,18 @@ impl App {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| self.welcome(ui));
             return;
         }
-        // filter chips
+        // filter chips + view switch
         let count = |g: Group| inputs.iter().filter(|i| Group::of(i.kind) == g).count();
+        let one_row = self.state.settings.tiles_one_row;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
+            if chip(ui, "▦ Theo nhóm", !one_row) {
+                self.state.settings.tiles_one_row = false;
+            }
+            if chip(ui, "▭ 1 hàng", one_row) {
+                self.state.settings.tiles_one_row = true;
+            }
+            ui.add(egui::Separator::default().vertical().spacing(8.0));
             let all = self.live.group_filter.is_none();
             if chip(ui, &format!("Tất cả  {}", inputs.len()), all) {
                 self.live.group_filter = None;
@@ -87,6 +95,20 @@ impl App {
             }
         });
         ui.add_space(2.0);
+        if one_row {
+            // every source on one strip, as big as the free height allows
+            let shown: Vec<(usize, u32)> = inputs.iter().enumerate().filter(|(_, i)| self.live.group_filter.is_none_or(|f| f == Group::of(i.kind).index())).map(|(n, i)| (n, i.id)).collect();
+            let room = ui.available_height() - 64.0;
+            let w = (room * 16.0 / 9.0).clamp(150.0, tile_w.max(150.0) * 1.6);
+            egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
+                ui.horizontal_top(|ui| {
+                    for (index, id) in shown {
+                        self.tile(ui, id, index, w, live);
+                    }
+                });
+            });
+            return;
+        }
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             let per_row = ((ui.available_width() + 6.0) / (tile_w + 6.0)).floor().max(1.0) as usize;
             for g in Group::ALL {
@@ -230,7 +252,17 @@ impl App {
                     }
                 }
                 if let Some(err) = self.running.get(&id).and_then(|r| r.error.clone()) {
-                    painter.text(rect.left_bottom() + egui::vec2(4.0, -4.0), egui::Align2::LEFT_BOTTOM, truncate(&err, 40), egui::FontId::proportional(10.0), WARN);
+                    // whole message, wrapped, on a dark band at the bottom of the picture
+                    let galley = painter.layout(err.clone(), egui::FontId::proportional(10.5), WARN, w - 12.0);
+                    let band = egui::Rect::from_min_max(egui::pos2(rect.left(), rect.bottom() - galley.size().y - 8.0), rect.right_bottom());
+                    painter.rect_filled(band, 0.0, Color32::from_black_alpha(200));
+                    painter.galley(band.min + egui::vec2(6.0, 4.0), galley, WARN);
+                    if input.kind == InputKind::Camera && err.contains("Cài đặt hệ thống") && cfg!(target_os = "macos") {
+                        let r = egui::Rect::from_min_size(rect.left_top() + egui::vec2(6.0, 6.0), egui::vec2(132.0, 22.0));
+                        if on_picture(ui, r, "🔓 Mở quyền Camera", true, "Mở Cài đặt hệ thống → Quyền riêng tư → Camera, bật Haidangshow Mixer") {
+                            crate::macos::open_camera_privacy();
+                        }
+                    }
                 }
                 if is_pgm || is_pvw {
                     let tag = if is_pgm { ("PGM", PGM) } else { ("PVW", PVW) };
