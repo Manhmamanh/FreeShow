@@ -424,6 +424,11 @@ pub struct Settings {
     pub vcam_bus: u8,
     /// instant replay: cameras kept, seconds, speed…
     pub replay: ReplaySettings,
+    /// PTZ cameras (VISCA over the network)
+    pub ptz: Vec<crate::ptz::PtzCamera>,
+    /// MIDI controller used ("" = none) and its learnt controls
+    pub midi_device: String,
+    pub midi_bindings: Vec<crate::midi::Binding>,
     /// interface zoom (1.0 = 100 %)
     pub ui_scale: f32,
     /// width of a source tile in points
@@ -460,6 +465,9 @@ impl Default for Settings {
             ndi_output: false,
             vcam_bus: 2,
             replay: ReplaySettings::default(),
+            ptz: vec![],
+            midi_device: String::new(),
+            midi_bindings: vec![],
             ndi_name: "Haidangshow Program".into(),
             ui_scale: 1.0,
             tile_width: 210.0,

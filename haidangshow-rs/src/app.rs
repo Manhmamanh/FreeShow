@@ -26,6 +26,7 @@ mod live;
 mod mixer;
 mod multiview;
 mod presenter;
+mod ptz;
 mod replay;
 mod scene;
 mod status;
@@ -95,6 +96,7 @@ enum Dock {
     Live,
     Remote,
     Replay,
+    Ptz,
 }
 
 /// a running input: its processes/captures
@@ -185,6 +187,8 @@ pub struct App {
     vcam_open: bool,
     /// instant replay: recorders, marks, player
     replay: replay::Replay,
+    /// PTZ links and MIDI input
+    ptz: ptz::PtzRun,
     bus_levels: [f32; crate::audio::BUSES],
     /// sound cards (for the buses)
     out_devices: Vec<String>,
@@ -305,6 +309,7 @@ impl App {
             buses_open: false,
             vcam_open: false,
             replay: Default::default(),
+            ptz: Default::default(),
             bus_levels: [0.0; crate::audio::BUSES],
             out_devices: vec![],
             dock: Dock::None,
@@ -795,7 +800,7 @@ impl App {
         }
     }
 
-    fn on_tbar(&mut self, value: f32) {
+    pub(super) fn on_tbar(&mut self, value: f32) {
         if self.live.locked {
             return;
         }
@@ -2027,6 +2032,7 @@ impl App {
             }
             Dock::Overlay => self.overlay_dock(ui),
             Dock::Replay => self.replay_dock(ui),
+            Dock::Ptz => self.ptz_dock(ui),
             Dock::Settings => {
                 let s = &mut self.state.settings;
                 ui.horizontal(|ui| {
@@ -2454,6 +2460,7 @@ impl App {
                 (Dock::Live, icons::Icon::Live, "Livestream", "Phát lên YouTube, Facebook, TikTok, RTMP và gửi vào OBS"),
                 (Dock::Record, icons::Icon::Record, "Ghi hình", "Thư mục lưu, bitrate"),
                 (Dock::Replay, icons::Icon::Timer, "Replay", "Phát lại chậm: đánh dấu pha bóng, phát lại 25–100 %, đổi góc máy"),
+                (Dock::Ptz, icons::Icon::Screen, "PTZ / MIDI", "Điều khiển camera PTZ (VISCA), preset; bàn MIDI gán nút"),
                 (Dock::Pip, icons::Icon::Pip, "PiP / Bố cục", "Chia đôi diễn giả | slide, cột khách, lưới khách; hình trong hình"),
                 (Dock::Fx, icons::Icon::Fx, "FX / Key", "Tách nền xanh, chỉnh màu, LUT"),
                 (Dock::Remote, icons::Icon::Remote, "Điều khiển từ xa", "Điện thoại, iPad, Stream Deck, Companion, lớp phủ OBS — mã QR và link"),
@@ -2585,6 +2592,7 @@ impl eframe::App for App {
         self.sync_inputs();
         self.sync_ndi_output();
         self.sync_replay();
+        self.sync_midi();
         self.update_transition();
         self.keyboard(ctx);
         self.tool_keys(ctx);

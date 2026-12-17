@@ -509,7 +509,7 @@ impl App {
         .to_string()
     }
 
-    fn apply_remote(&mut self, c: Command) {
+    pub(super) fn apply_remote(&mut self, c: Command) {
         match c.action.as_str() {
             "score" => {
                 let team = if c.get("team") == Some("b") { 1 } else { 0 };
@@ -637,6 +637,15 @@ impl App {
                 o.lower.enabled = c.get("on") != Some("0");
             }
             "replay" => self.replay_remote(&c),
+            // ptz&cam=1&preset=1..8 | ptz&cam=1&op=home
+            "ptz" => {
+                let cam = c.get("cam").and_then(|v| v.parse::<usize>().ok()).unwrap_or(1).saturating_sub(1);
+                match (c.get("preset").and_then(|v| v.parse::<u8>().ok()), c.get("op")) {
+                    (Some(p), _) => self.ptz_recall(cam, p.saturating_sub(1)),
+                    (None, Some("home")) => self.ptz_home(cam),
+                    _ => {}
+                }
+            }
             // data&target=lower|ticker&op=next|prev|reload|row&n=3
             "data" => {
                 let lower = c.get("target") != Some("ticker");
