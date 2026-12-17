@@ -128,6 +128,9 @@ pub struct Input {
     /// part of the picture used (0..1: x0, y0, x1, y1), e.g. one person of a Zoom gallery
     #[serde(default = "full_crop")]
     pub crop: [f32; 4],
+    /// "Fit + Blur": fill the space beside the picture with a blurred copy
+    #[serde(default)]
+    pub fit_blur: bool,
 }
 
 pub const FULL_CROP: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
@@ -152,6 +155,7 @@ impl Input {
             page: 0,
             auto_advance_s: 0,
             crop: FULL_CROP,
+            fit_blur: false,
         }
     }
     /// the crop, when it is not the whole picture (kept valid: at least 2 % each way)
@@ -174,10 +178,29 @@ pub enum TransitionKind {
     Slide,
     Push,
     Zoom,
+    /// fade through a colour (black by default)
+    Dip,
+    /// circle opening from the middle
+    Iris,
+    /// the old picture folds away while the new one turns in (flat cube)
+    Cube,
+    /// a video with transparency plays over the cut
+    Stinger,
 }
 
 impl TransitionKind {
-    pub const ALL: [TransitionKind; 6] = [TransitionKind::Cut, TransitionKind::Fade, TransitionKind::Wipe, TransitionKind::Slide, TransitionKind::Push, TransitionKind::Zoom];
+    pub const ALL: [TransitionKind; 10] = [
+        TransitionKind::Cut,
+        TransitionKind::Fade,
+        TransitionKind::Wipe,
+        TransitionKind::Slide,
+        TransitionKind::Push,
+        TransitionKind::Zoom,
+        TransitionKind::Dip,
+        TransitionKind::Iris,
+        TransitionKind::Cube,
+        TransitionKind::Stinger,
+    ];
     pub fn label(self) -> &'static str {
         match self {
             TransitionKind::Cut => "CUT",
@@ -186,10 +209,35 @@ impl TransitionKind {
             TransitionKind::Slide => "SLIDE",
             TransitionKind::Push => "PUSH",
             TransitionKind::Zoom => "ZOOM",
+            TransitionKind::Dip => "DIP",
+            TransitionKind::Iris => "IRIS",
+            TransitionKind::Cube => "CUBE",
+            TransitionKind::Stinger => "STINGER",
         }
     }
     pub fn shader_id(self) -> u32 {
         self as u32
+    }
+    pub fn from_label(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|k| k.label().eq_ignore_ascii_case(s.trim()))
+    }
+}
+
+/// options of the transitions that need more than a duration
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TransitionOptions {
+    /// DIP: colour passed through
+    pub dip_color: [u8; 3],
+    /// STINGER: video file (WebM VP9 / MOV ProRes 4444 / PNG sequence…) with transparency
+    pub stinger_path: String,
+    /// STINGER: moment of the cut, 0..1 of the video
+    pub stinger_cut: f32,
+}
+
+impl Default for TransitionOptions {
+    fn default() -> Self {
+        Self { dip_color: [0, 0, 0], stinger_path: String::new(), stinger_cut: 0.5 }
     }
 }
 
@@ -317,6 +365,8 @@ pub struct Settings {
     pub presenter_bar: bool,
     /// how often the control window redraws (the output keeps its own frame rate)
     pub ui_fps: u32,
+    /// Fit + Blur for every input
+    pub fit_blur_all: bool,
 }
 
 impl Default for Settings {
@@ -340,6 +390,7 @@ impl Default for Settings {
             stream: Default::default(),
             presenter_bar: true,
             ui_fps: 30,
+            fit_blur_all: false,
         }
     }
 }
@@ -361,6 +412,8 @@ pub struct MixerState {
     /// scene layout: split screen presenter / content, guest grid…
     #[serde(default)]
     pub scene: SceneSettings,
+    #[serde(default)]
+    pub trans: TransitionOptions,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -393,7 +446,7 @@ impl Default for SceneSettings {
 
 impl Default for MixerState {
     fn default() -> Self {
-        Self { inputs: vec![], preview: None, program: None, transition: TransitionKind::Fade, transition_ms: 800, pips: Default::default(), master_volume: 1.0, settings: Settings::default(), next_id: 1, overlays: Default::default(), scene: Default::default() }
+        Self { inputs: vec![], preview: None, program: None, transition: TransitionKind::Fade, transition_ms: 800, pips: Default::default(), master_volume: 1.0, settings: Settings::default(), next_id: 1, overlays: Default::default(), scene: Default::default(), trans: Default::default() }
     }
 }
 
@@ -478,6 +531,8 @@ pub struct TransitionState {
     pub progress: f32,
     /// auto transition: start time (seconds, monotonic) and duration
     pub auto: Option<(f64, f32)>,
+    /// DIP: colour (sRGB 0..1) in 0..3; STINGER: cut point in 3
+    pub opts: [f32; 4],
 }
 
 /// Audio follow video gain of an input (0..1, before volume).
@@ -540,7 +595,7 @@ mod tests {
         let mut s = MixerState::default();
         let a = s.add_input("A", InputKind::Camera, "0");
         let b = s.add_input("B", InputKind::Camera, "1");
-        let t = TransitionState { from: a, to: b, kind: TransitionKind::Fade, progress: 0.25, auto: None };
+        let t = TransitionState { from: a, to: b, kind: TransitionKind::Fade, progress: 0.25, auto: None, opts: [0.0; 4] };
         assert!((input_gain(s.input(a).unwrap(), s.program, Some(&t), &[]) - 0.75).abs() < 1e-6);
         assert!((input_gain(s.input(b).unwrap(), s.program, Some(&t), &[]) - 0.25).abs() < 1e-6);
         assert_eq!(input_gain(s.input(b).unwrap(), s.program, None, &[]), 0.0);

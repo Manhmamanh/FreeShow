@@ -57,6 +57,8 @@ pub struct Plan {
     pub overlays: Vec<u32>,
     /// presenter zoom: the part of the program shown (x0, y0, x1, y1, 0..1)
     pub zoom: Option<[f32; 4]>,
+    /// inputs that fill the space beside their picture with a blurred copy (Fit + Blur)
+    pub blur_fill: std::collections::HashSet<u32>,
 }
 
 /// texture views for the window (sRGB views, egui samples them as linear)
@@ -237,6 +239,7 @@ struct DrawUniform {
     style: [f32; 4],
     border_color: [f32; 4],
     target: [f32; 4],
+    extra: [f32; 4],
 }
 
 fn texture(device: &wgpu::Device, label: &str, w: u32, h: u32, format: wgpu::TextureFormat, usage: wgpu::TextureUsages, view_formats: &[wgpu::TextureFormat]) -> wgpu::Texture {
@@ -579,6 +582,10 @@ impl Compositor {
             .collect();
         let size_of = |id: u32| sizes.get(&id).copied();
         let mut layers: Vec<Layer> = base_layers(plan.program, transition.as_ref(), &size_of, (w, h));
+        let scene_on = plan.scene.as_ref().is_some_and(|sc| !sc.anim.at(now_secs()).is_full());
+        if !scene_on {
+            crate::layout::blur_fill(&mut layers, &plan.blur_fill, &size_of, (w, h));
+        }
         // scene layout: program in its box, presenter / guests beside it, moving smoothly
         let mut clear = wgpu::Color::BLACK;
         if let Some(sc) = &plan.scene {
@@ -610,6 +617,7 @@ impl Compositor {
                 style: [l.opacity, l.border, l.radius, l.clip_left],
                 border_color: [l.border_color[0], l.border_color[1], l.border_color[2], l.shape as f32],
                 target: [w as f32, h as f32, l.clip_right, 0.0],
+                extra: l.extra,
             };
             self.queue.write_buffer(&self.draw_uniforms, i as u64 * DRAW_SLOT, bytemuck::bytes_of(&u));
         }
@@ -923,7 +931,7 @@ mod tests {
         assert!((y as i32 - 63).abs() <= 3 && (u as i32 - 102).abs() <= 3 && (v as i32 - 240).abs() <= 3, "red -> {y} {u} {v}");
 
         // half way through a wipe: left = red, right = blue
-        shared.plan.lock().unwrap().transition = Some(TransitionState { from: 1, to: 2, kind: TransitionKind::Wipe, progress: 0.5, auto: None });
+        shared.plan.lock().unwrap().transition = Some(TransitionState { from: 1, to: 2, kind: TransitionKind::Wipe, progress: 0.5, auto: None, opts: [0.0; 4] });
         c.tick();
         let f = c.read_program_i420().unwrap();
         let left = yuv_at(&f, 64, 36, 8, 18);
@@ -972,6 +980,45 @@ mod tests {
                 assert!(red(yuv_at(&f, w, h, 8, 8)));
             }
         }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn dip_iris_and_blur_fill() {
+        let Some((mut c, shared, dir)) = setup("dip") else {
+            return;
+        };
+        shared.sources.lock().unwrap().insert(1, still(&dir.join("red.png"), [255, 0, 0], 64, 36));
+        shared.sources.lock().unwrap().insert(2, still(&dir.join("blue.png"), [0, 0, 255], 64, 36));
+        shared.plan.lock().unwrap().program = Some(1);
+        // half way through a dip to white: all white
+        shared.plan.lock().unwrap().transition = Some(TransitionState { from: 1, to: 2, kind: TransitionKind::Dip, progress: 0.5, auto: None, opts: [1.0, 1.0, 1.0, 0.0] });
+        c.tick();
+        let f = c.read_program_i420().unwrap();
+        let (y, _, _) = yuv_at(&f, 64, 36, 32, 18);
+        assert!(y > 225, "dip to white: Y={y}");
+        // iris: the new picture in the middle, the old one in the corners
+        shared.plan.lock().unwrap().transition = Some(TransitionState { from: 1, to: 2, kind: TransitionKind::Iris, progress: 0.3, auto: None, opts: [0.0; 4] });
+        c.tick();
+        let f = c.read_program_i420().unwrap();
+        assert!(yuv_at(&f, 64, 36, 32, 18).1 > 200, "iris middle is blue");
+        assert!(yuv_at(&f, 64, 36, 2, 2).2 > 200, "iris corner is red");
+        // 9:16 output: a 16:9 picture leaves bars; Fit + Blur fills them with the picture
+        {
+            let mut p = shared.plan.lock().unwrap();
+            p.transition = None;
+            p.width = 36;
+            p.height = 64;
+        }
+        c.tick();
+        let f = c.read_program_i420().unwrap();
+        let top = yuv_at(&f, 36, 64, 18, 4);
+        assert!(top.2 < 140, "bars are black without blur: {top:?}");
+        shared.plan.lock().unwrap().blur_fill = [1].into_iter().collect();
+        c.tick();
+        let f = c.read_program_i420().unwrap();
+        let top = yuv_at(&f, 36, 64, 18, 4);
+        assert!(top.2 > 170, "blurred red fills the bars: {top:?}");
         let _ = std::fs::remove_dir_all(dir);
     }
 

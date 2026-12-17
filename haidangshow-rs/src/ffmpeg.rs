@@ -43,6 +43,22 @@ pub fn ffmpeg_path() -> Option<PathBuf> {
         .clone()
 }
 
+/// length of a media file in seconds (from FFmpeg's "Duration: 00:00:01.50")
+pub fn media_duration(path: &str) -> Option<f32> {
+    let out = Command::new(ffmpeg_path()?).args(["-hide_banner", "-nostdin", "-i", path]).stdout(Stdio::null()).stderr(Stdio::piped()).output().ok()?;
+    parse_duration(&String::from_utf8_lossy(&out.stderr))
+}
+
+fn parse_duration(text: &str) -> Option<f32> {
+    let at = text.find("Duration: ")? + 10;
+    let t = text[at..].split(',').next()?.trim();
+    let mut secs = 0.0f32;
+    for part in t.split(':') {
+        secs = secs * 60.0 + part.parse::<f32>().ok()?;
+    }
+    (secs > 0.0).then_some(secs)
+}
+
 pub fn command() -> Option<Command> {
     let mut cmd = Command::new(ffmpeg_path()?);
     cmd.args(["-hide_banner", "-nostdin", "-loglevel", "error"]);
@@ -204,6 +220,13 @@ pub fn camera_error(lines: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_the_duration() {
+        assert_eq!(parse_duration("  Duration: 00:00:01.50, start: 0.000000, bitrate: 1 kb/s"), Some(1.5));
+        assert_eq!(parse_duration("Duration: 01:02:03.00,"), Some(3723.0));
+        assert_eq!(parse_duration("Duration: N/A, bitrate"), None);
+    }
 
     #[test]
     fn parses_avfoundation_devices() {

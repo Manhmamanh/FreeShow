@@ -19,6 +19,8 @@ pub struct Layer {
     pub clip_right: f32,
     /// outline: 0 rounded rectangle, 1 diamond
     pub shape: u32,
+    /// [r, g, b, 1] solid colour instead of the picture; [radius, 0, 0, 2] blurred picture
+    pub extra: [f32; 4],
 }
 
 impl Layer {
@@ -28,7 +30,7 @@ impl Layer {
     }
 
     fn full(input: u32, rect: [f32; 4]) -> Self {
-        Self { input, rect, uv: [0.0, 0.0, 1.0, 1.0], opacity: 1.0, border: 0.0, radius: 0.0, border_color: [1.0; 3], clip_left: 0.0, clip_right: 1.0, shape: 0 }
+        Self { input, rect, uv: [0.0, 0.0, 1.0, 1.0], opacity: 1.0, border: 0.0, radius: 0.0, border_color: [1.0; 3], clip_left: 0.0, clip_right: 1.0, shape: 0, extra: [0.0; 4] }
     }
 }
 
@@ -155,11 +157,102 @@ pub fn base_layers(program: Option<u32>, transition: Option<&TransitionState>, s
                         l
                     }));
                 }
+                TransitionKind::Dip => {
+                    // a solid layer of the dip colour, the old picture fading out over it, then the new one in
+                    let any = a.as_ref().or(b.as_ref()).map(|l| l.input);
+                    if let Some(id) = any {
+                        let mut solid = Layer::full(id, full);
+                        solid.extra = [t.opts[0], t.opts[1], t.opts[2], 1.0];
+                        layers.push(solid);
+                    }
+                    if p < 0.5 {
+                        layers.extend(a.map(|mut l| {
+                            l.opacity = 1.0 - p * 2.0;
+                            l
+                        }));
+                    } else {
+                        layers.extend(b.map(|mut l| {
+                            l.opacity = p * 2.0 - 1.0;
+                            l
+                        }));
+                    }
+                }
+                TransitionKind::Iris => {
+                    layers.extend(a);
+                    layers.extend(b.map(|l| iris(l, p, target)));
+                }
+                TransitionKind::Cube => {
+                    // flat "cube": the old side folds to the left while the new side opens from the right
+                    layers.extend(a.map(|mut l| {
+                        l.rect = [l.rect[0] * (1.0 - p), l.rect[1], l.rect[2] * (1.0 - p), l.rect[3]];
+                        l.opacity = 1.0 - 0.45 * p;
+                        l
+                    }));
+                    layers.extend(b.map(|mut l| {
+                        l.rect = [1.0 - p + l.rect[0] * p, l.rect[1], 1.0 - p + l.rect[2] * p, l.rect[3]];
+                        l.opacity = 0.55 + 0.45 * p;
+                        l
+                    }));
+                }
+                TransitionKind::Stinger => {
+                    // the stinger video is drawn on top by the caller; underneath, a cut at its cut point
+                    let cut = if t.opts[3] > 0.0 { t.opts[3] } else { 0.5 };
+                    layers.extend(if t.progress < cut { a } else { b });
+                }
             }
         }
         None => layers.extend(program.and_then(base)),
     }
     layers
+}
+
+/// the new picture inside a circle growing from the middle (`p` 0..1)
+fn iris(mut l: Layer, p: f32, target: (u32, u32)) -> Layer {
+    let (tw, th) = (target.0.max(1) as f32, target.1.max(1) as f32);
+    // radius in px: half the diagonal at the end
+    let r = p * 0.5 * (tw * tw + th * th).sqrt();
+    let (rx, ry) = (r / tw, r / th);
+    let rect = [0.5 - rx, 0.5 - ry, 0.5 + rx, 0.5 + ry];
+    let b = l.rect;
+    let (bw, bh) = ((b[2] - b[0]).max(1e-6), (b[3] - b[1]).max(1e-6));
+    let (u0, v0, u1, v1) = (l.uv[0], l.uv[1], l.uv[2], l.uv[3]);
+    let map = |x: f32, y: f32| (u0 + (x - b[0]) / bw * (u1 - u0), v0 + (y - b[1]) / bh * (v1 - v0));
+    let (a0, a1) = map(rect[0], rect[1]);
+    let (c0, c1) = map(rect[2], rect[3]);
+    l.rect = rect;
+    l.uv = [a0, a1, c0, c1];
+    l.radius = 1.0e6;
+    l
+}
+
+/// "Fit + Blur": under a picture that does not fill its space (a 16:9 camera on a 9:16 output,
+/// a portrait phone video on 16:9), the same picture blown up and blurred fills the sides
+pub fn blur_fill(layers: &mut Vec<Layer>, ids: &std::collections::HashSet<u32>, size_of: &impl Fn(u32) -> Option<(u32, u32)>, target: (u32, u32)) {
+    if ids.is_empty() {
+        return;
+    }
+    let mut out = Vec::with_capacity(layers.len() * 2);
+    for l in layers.drain(..) {
+        if ids.contains(&l.input) && l.extra[3] == 0.0 && l.radius < 1.0e5 {
+            let (w, h) = (l.rect[2] - l.rect[0], l.rect[3] - l.rect[1]);
+            let k = w.max(h);
+            if (k - w).abs() > 0.004 || (k - h).abs() > 0.004 {
+                if let Some(size) = size_of(l.input) {
+                    let (cx, cy) = ((l.rect[0] + l.rect[2]) / 2.0, (l.rect[1] + l.rect[3]) / 2.0);
+                    let slot = [cx - k / 2.0, cy - k / 2.0, cx + k / 2.0, cy + k / 2.0];
+                    let mut bg = l.clone();
+                    bg.rect = slot;
+                    bg.uv = cover_uv(size, slot, target);
+                    bg.border = 0.0;
+                    bg.radius = 0.0;
+                    bg.extra = [0.045, 0.0, 0.0, 2.0];
+                    out.push(bg);
+                }
+            }
+        }
+        out.push(l);
+    }
+    *layers = out;
 }
 
 /// picture-in-picture boxes on top
@@ -188,7 +281,7 @@ pub fn pip_layers(pips: &[Pip], size_of: &impl Fn(u32) -> Option<(u32, u32)>, ta
         let rect = [x, y, x + w, y + h];
         let radius = if pip.shape == PipShape::Circle { 1.0e6 } else { pip.radius };
         let shape = u32::from(pip.shape == PipShape::Diamond);
-        layers.push(Layer { input: pip.input_id, rect, uv: cover_uv(size, rect, target), opacity: 1.0, border: pip.border, radius, border_color: pip.border_color, clip_left: 0.0, clip_right: 1.0, shape });
+        layers.push(Layer { input: pip.input_id, rect, uv: cover_uv(size, rect, target), opacity: 1.0, border: pip.border, radius, border_color: pip.border_color, clip_left: 0.0, clip_right: 1.0, shape, extra: [0.0; 4] });
     }
     layers
 }
@@ -462,7 +555,7 @@ pub fn scene_layers(program: Vec<Layer>, boxes: &Boxes, sc: &SceneDraw, size_of:
         let shape = sc.people_shape;
         let r = if shape == PipShape::Rect { *r } else { fit_aspect(*r, shape.aspect(), target) };
         let radius = if shape == PipShape::Circle { 1.0e6 } else { sc.radius };
-        layers.push(Layer { input: *id, rect: r, uv: cover_uv(size, r, target), opacity: 1.0, border: sc.border, radius, border_color: sc.border_color, clip_left: 0.0, clip_right: 1.0, shape: u32::from(shape == PipShape::Diamond) });
+        layers.push(Layer { input: *id, rect: r, uv: cover_uv(size, r, target), opacity: 1.0, border: sc.border, radius, border_color: sc.border_color, clip_left: 0.0, clip_right: 1.0, shape: u32::from(shape == PipShape::Diamond), extra: [0.0; 4] });
     }
     layers
 }
@@ -534,7 +627,7 @@ mod tests {
 
     #[test]
     fn transitions_place_both_layers() {
-        let t = |kind, progress| TransitionState { from: 1, to: 2, kind, progress, auto: None };
+        let t = |kind, progress| TransitionState { from: 1, to: 2, kind, progress, auto: None, opts: [0.0; 4] };
         let size = |_| Some((1920, 1080));
         let fade = program_layers(Some(1), Some(&t(TransitionKind::Fade, 0.3)), &[], size, T);
         assert_eq!((fade[0].input, fade[1].input, fade[1].opacity), (1, 2, 0.3));
@@ -564,7 +657,7 @@ mod tests {
 
     #[test]
     fn fade_to_black_fades_the_program_out() {
-        let t = TransitionState { from: 1, to: 0, kind: TransitionKind::Fade, progress: 0.75, auto: None };
+        let t = TransitionState { from: 1, to: 0, kind: TransitionKind::Fade, progress: 0.75, auto: None, opts: [0.0; 4] };
         let l = program_layers(Some(1), Some(&t), &[], |id| (id == 1).then_some((1920, 1080)), T);
         assert_eq!(l.len(), 1);
         assert!((l[0].opacity - 0.25).abs() < 1e-6);

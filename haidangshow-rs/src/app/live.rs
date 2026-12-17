@@ -330,7 +330,10 @@ impl App {
 
     /// overlay renderer, weather, remote control, laser trail
     pub(super) fn sync_live(&mut self) {
-        let (w, h, fps) = (self.state.settings.width.min(1920), self.state.settings.height.min(1080), self.state.settings.fps);
+        let (w, h, fps) = (self.state.settings.width, self.state.settings.height, self.state.settings.fps);
+        // graphics are drawn on the CPU: at most 1920 on the long side (scaled up on the GPU)
+        let k = (1920.0 / w.max(h) as f32).min(1.0);
+        let (w, h) = (((w as f32 * k) as u32) & !1, ((h as f32 * k) as u32) & !1);
         if self.live.overlay.as_ref().is_none_or(|o| (o.width, o.height, o.fps) != (w, h, fps)) {
             let r = OverlayRenderer::start(w, h, fps, self.live.tap.clone());
             self.shared.sources.lock().unwrap().insert(OVERLAY_ID, r.source.clone());

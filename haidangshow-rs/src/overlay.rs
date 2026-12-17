@@ -1126,8 +1126,9 @@ impl Painter {
         Self { w, h, fonts: HashMap::new(), images: HashMap::new(), shown: HashMap::new(), gone: None, lower_span: 0.45, cache: None }
     }
 
+    /// pixels of a 1080p design unit (the short side, so a 9:16 output keeps the same sizes)
     fn s(&self) -> f32 {
-        self.h as f32 / 1080.0
+        self.w.min(self.h) as f32 / 1080.0
     }
 
     fn fonts(&mut self, id: &str) -> Fonts {

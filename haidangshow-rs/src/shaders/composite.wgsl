@@ -11,6 +11,8 @@ struct Draw {
     border_color: vec4<f32>,
     // target width, height (px), clip right (0..1, only draw where x <= this)
     out_size: vec4<f32>,
+    // w = 1: solid colour rgb; w = 2: blurred picture, x = radius (texture coordinates)
+    extra: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> d: Draw;
@@ -50,6 +52,20 @@ fn fs_main(in: VOut) -> @location(0) vec4<f32> {
     // sample first: texture sampling must happen in uniform control flow
     let uv = mix(d.uv.xy, d.uv.zw, in.local);
     var c = textureSample(tex, samp, uv);
+    if (d.extra.w > 1.5) {
+        // frosted blur: taps on a golden-angle spiral, turned per pixel (noise instead of ghosts)
+        let turn = fract(sin(dot(in.pos.xy, vec2<f32>(12.9898, 78.233))) * 43758.5453) * 6.2831;
+        var acc = vec4<f32>(0.0);
+        for (var i = 0; i < 40; i = i + 1) {
+            let fi = f32(i) + 0.5;
+            let r = d.extra.x * sqrt(fi / 40.0);
+            let a = fi * 2.39996 + turn;
+            acc = acc + textureSampleLevel(tex, samp, uv + vec2<f32>(cos(a), sin(a) * d.out_size.x / d.out_size.y) * r, 0.0);
+        }
+        c = vec4<f32>(acc.rgb / 40.0 * 0.72, 1.0);
+    } else if (d.extra.w > 0.5) {
+        c = vec4<f32>(d.extra.rgb, 1.0);
+    }
     let fx = in.pos.x / d.out_size.x;
     if (fx < d.style.w || fx > d.out_size.z) {
         discard;

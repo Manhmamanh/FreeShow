@@ -198,7 +198,13 @@ pub struct App {
     url_edit: Option<(u32, String)>,
     /// graphics, presenter ink, remote control
     live: Live,
+    /// stinger video playing: clip, start, length (s)
+    stinger: Option<(crate::titlemedia::Clip, f64, f32)>,
+    stinger_len: Option<(String, f32)>,
 }
+
+/// compositor id of the stinger video
+const STINGER_ID: u32 = u32::MAX - 4;
 
 fn state_path() -> PathBuf {
     directories::ProjectDirs::from("app", "haidangshow", "Haidangshow").map(|d| d.config_dir().join("mixer-state.json")).unwrap_or_else(|| std::env::temp_dir().join("haidangshow-mixer-state.json"))
@@ -281,6 +287,8 @@ impl App {
             rename: None,
             url_edit: None,
             live: Live::default(),
+            stinger: None,
+            stinger_len: None,
         };
         app.refresh_devices();
         if ffmpeg::ffmpeg_path().is_none() {
@@ -586,6 +594,7 @@ impl App {
     }
 
     fn finish_transition(&mut self) {
+        self.stop_stinger();
         if let Some(t) = self.transition.take() {
             let old = self.state.program;
             self.state.program = if t.to == 0 { None } else { Some(t.to) };
@@ -607,12 +616,81 @@ impl App {
         }
         let Some(to) = self.state.preview else { return };
         let from = self.state.program.unwrap_or(0);
-        if kind == TransitionKind::Cut || self.state.transition_ms == 0 || from == 0 {
+        if kind == TransitionKind::Cut || (self.state.transition_ms == 0 && kind != TransitionKind::Stinger) || from == 0 {
             self.state.preview = self.state.program;
             self.state.program = Some(to);
             return;
         }
-        self.transition = Some(TransitionState { from, to, kind, progress: 0.0, auto: Some((gpu::now_secs(), self.state.transition_ms as f32 / 1000.0)) });
+        let c = self.state.trans.dip_color;
+        let mut opts = [c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0, 0.0];
+        let mut kind = kind;
+        let mut auto = Some((gpu::now_secs(), self.state.transition_ms as f32 / 1000.0));
+        if kind == TransitionKind::Stinger {
+            match self.start_stinger() {
+                Ok(()) => {
+                    opts[3] = self.state.trans.stinger_cut.clamp(0.05, 0.95);
+                    // starts moving when the video's first picture is there
+                    auto = None;
+                }
+                Err(e) => {
+                    self.toast(format!("Stinger: {e} — dùng FADE"));
+                    kind = TransitionKind::Fade;
+                }
+            }
+        }
+        self.transition = Some(TransitionState { from, to, kind, progress: 0.0, auto, opts });
+    }
+
+    /// start the stinger video over the program
+    fn start_stinger(&mut self) -> Result<(), String> {
+        let path = self.state.trans.stinger_path.clone();
+        if path.trim().is_empty() {
+            return Err("chưa chọn video".into());
+        }
+        let (w, h) = (self.state.settings.width.min(1920), self.state.settings.height.min(1920));
+        let clip = crate::titlemedia::Clip::start(&path, false, w, h)?;
+        self.shared.sources.lock().unwrap().insert(STINGER_ID, clip.source.clone());
+        let secs = self.stinger_secs(&path);
+        self.stinger = Some((clip, gpu::now_secs(), secs));
+        Ok(())
+    }
+
+    /// length of the stinger video (asked once per file)
+    fn stinger_secs(&mut self, path: &str) -> f32 {
+        if let Some((p, s)) = &self.stinger_len {
+            if p == path {
+                return *s;
+            }
+        }
+        let s = ffmpeg::media_duration(path).unwrap_or(1.5).clamp(0.2, 10.0);
+        self.stinger_len = Some((path.to_string(), s));
+        s
+    }
+
+    fn stop_stinger(&mut self) {
+        if self.stinger.take().is_some() {
+            self.shared.sources.lock().unwrap().remove(&STINGER_ID);
+        }
+    }
+
+    fn stinger_options(&mut self, ui: &mut egui::Ui, w: f32) {
+        let name = std::path::Path::new(&self.state.trans.stinger_path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "chưa chọn video".into());
+        ui.horizontal(|ui| {
+            #[cfg(target_os = "macos")]
+            if ui.small_button("Chọn…").on_hover_text("Video có nền trong suốt: WebM (VP9) hoặc MOV (ProRes 4444)").clicked() {
+                if let Some(f) = rfd::FileDialog::new().add_filter("Video", &["webm", "mov", "mp4", "mkv", "gif"]).pick_file() {
+                    self.state.trans.stinger_path = f.to_string_lossy().to_string();
+                }
+            }
+            ui.add(egui::Label::new(RichText::new(truncate(&name, 22)).small().color(if self.state.trans.stinger_path.is_empty() { WARN } else { TEXT })).truncate());
+        });
+        #[cfg(not(target_os = "macos"))]
+        ui.add(egui::TextEdit::singleline(&mut self.state.trans.stinger_path).hint_text("đường dẫn video stinger").desired_width(w));
+        ui.spacing_mut().slider_width = w - 90.0;
+        let mut cut = self.state.trans.stinger_cut * 100.0;
+        if ui.add(egui::Slider::new(&mut cut, 5.0..=95.0).suffix("% cắt").fixed_decimals(0)).on_hover_text("Lúc đổi hình, tính theo % độ dài video (thường lúc video che kín màn hình)").changed() {
+            self.state.trans.stinger_cut = cut / 100.0;
+        }
     }
 
     fn fade_to_black(&mut self) {
@@ -626,17 +704,29 @@ impl App {
         match self.state.program {
             Some(p) => {
                 self.ftb_return = Some(p);
-                self.transition = Some(TransitionState { from: p, to: 0, kind: TransitionKind::Fade, progress: 0.0, auto: Some((gpu::now_secs(), self.state.transition_ms.max(300) as f32 / 1000.0)) });
+                self.transition = Some(TransitionState { from: p, to: 0, kind: TransitionKind::Fade, progress: 0.0, auto: Some((gpu::now_secs(), self.state.transition_ms.max(300) as f32 / 1000.0)), opts: [0.0; 4] });
             }
             None => {
                 if let Some(back) = self.ftb_return.take() {
-                    self.transition = Some(TransitionState { from: 0, to: back, kind: TransitionKind::Fade, progress: 0.0, auto: Some((gpu::now_secs(), self.state.transition_ms.max(300) as f32 / 1000.0)) });
+                    self.transition = Some(TransitionState { from: 0, to: back, kind: TransitionKind::Fade, progress: 0.0, auto: Some((gpu::now_secs(), self.state.transition_ms.max(300) as f32 / 1000.0)), opts: [0.0; 4] });
                 }
             }
         }
     }
 
     fn update_transition(&mut self) {
+        // stinger: moves with its video, from the video's first picture
+        if let (Some(t), Some((clip, started, secs))) = (self.transition.as_mut(), self.stinger.as_ref()) {
+            if t.kind == TransitionKind::Stinger && t.auto.is_none() {
+                let now = gpu::now_secs();
+                if clip.source.frame_count() > 0 {
+                    t.auto = Some((now, *secs));
+                } else if now - started > 2.5 || clip.note().is_some() {
+                    // the video does not start: plain cut, no video
+                    t.auto = Some((now, 0.01));
+                }
+            }
+        }
         if let Some(t) = self.transition.as_mut() {
             if let Some((start, duration)) = t.auto {
                 t.progress = (((gpu::now_secs() - start) as f32) / duration.max(0.001)).clamp(0.0, 1.0);
@@ -661,7 +751,12 @@ impl App {
         }
         let Some(to) = self.state.preview else { return };
         let Some(from) = self.state.program else { return };
-        self.transition = Some(TransitionState { from, to, kind: if self.state.transition == TransitionKind::Cut { TransitionKind::Fade } else { self.state.transition }, progress: value, auto: None });
+        let kind = match self.state.transition {
+            TransitionKind::Cut | TransitionKind::Stinger => TransitionKind::Fade,
+            k => k,
+        };
+        let c = self.state.trans.dip_color;
+        self.transition = Some(TransitionState { from, to, kind, progress: value, auto: None, opts: [c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0, 0.0] });
         if value >= 0.999 {
             self.finish_transition();
         }
@@ -778,8 +873,12 @@ impl App {
         let record = plan.record.take();
         let ndi = self.ndi_out.as_ref().map(|o| o.slot.clone());
         let stream = self.golive.slot();
-        let (overlays, zoom) = self.live_plan();
-        *plan = Plan { program: self.state.program, transition: self.transition, pips, fx, width: self.state.settings.width, height: self.state.settings.height, fps: self.state.settings.fps, record, ndi, stream, overlays, zoom, scene: scene_draw, crops, active, thumb_fps };
+        let (mut overlays, zoom) = self.live_plan();
+        if self.stinger.is_some() {
+            overlays.push(STINGER_ID);
+        }
+        let blur_fill = self.state.inputs.iter().filter(|i| i.fit_blur || self.state.settings.fit_blur_all).map(|i| i.id).collect();
+        *plan = Plan { program: self.state.program, transition: self.transition, pips, fx, width: self.state.settings.width, height: self.state.settings.height, fps: self.state.settings.fps, record, ndi, stream, overlays, zoom, scene: scene_draw, crops, active, thumb_fps, blur_fill };
     }
 
     /// sources seen on an output or a monitor right now: these get every frame
@@ -1436,19 +1535,45 @@ impl App {
         if ui.add_sized([w, 54.0 * k], big(format!("AUTO · {}", self.state.transition.label()), 17.0).fill(if running { PGM } else { ACCENT })).on_hover_text("Chuyển cảnh (Space / Enter)").clicked() {
             self.take(self.state.transition);
         }
-        // kinds: 2 per row, same width
+        // kinds: 3 per row, same width
         let kinds: Vec<TransitionKind> = TransitionKind::ALL.iter().skip(1).copied().collect();
-        let bw = (w - 4.0) / 2.0;
-        for pair in kinds.chunks(2) {
+        let bw = (w - 8.0) / 3.0;
+        for row in kinds.chunks(3) {
             ui.horizontal(|ui| {
-                for kind in pair {
+                for kind in row {
                     let on = self.state.transition == *kind;
-                    let b = egui::Button::new(RichText::new(kind.label()).size(13.0).color(if on { Color32::WHITE } else { TEXT })).fill(if on { ACCENT } else { PANEL2 }).corner_radius(6);
-                    if ui.add_sized([bw, 28.0 * k], b).clicked() {
+                    let text = if *kind == TransitionKind::Stinger { "STING" } else { kind.label() };
+                    let b = egui::Button::new(RichText::new(text).size(11.5).color(if on { Color32::WHITE } else { TEXT })).fill(if on { ACCENT } else { PANEL2 }).corner_radius(6);
+                    let tip = match kind {
+                        TransitionKind::Dip => "Mờ qua một màu (mặc định đen)",
+                        TransitionKind::Iris => "Hình mới mở ra từ giữa theo vòng tròn",
+                        TransitionKind::Cube => "Hình cũ gập sang trái, hình mới xoay vào",
+                        TransitionKind::Stinger => "Video có nền trong suốt chạy qua, cắt cảnh ở giữa video",
+                        _ => "",
+                    };
+                    let r = ui.add_sized([bw, 26.0 * k], b);
+                    let r = if tip.is_empty() { r } else { r.on_hover_text(tip) };
+                    if r.clicked() {
                         self.state.transition = *kind;
                     }
                 }
             });
+        }
+        // options of DIP / STINGER
+        match self.state.transition {
+            TransitionKind::Dip => {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Màu").small().color(MUTED));
+                    ui.color_edit_button_srgb(&mut self.state.trans.dip_color);
+                    for (c, name) in [([0u8, 0, 0], "Đen"), ([255, 255, 255], "Trắng"), ([0xF3, 0x70, 0x21], "Cam")] {
+                        if ui.small_button(name).clicked() {
+                            self.state.trans.dip_color = c;
+                        }
+                    }
+                });
+            }
+            TransitionKind::Stinger => self.stinger_options(ui, w),
+            _ => {}
         }
         // duration: presets + fine slider
         ui.horizontal(|ui| {
@@ -1548,6 +1673,12 @@ impl App {
                 ui.close_menu();
             }
             self.crop_menu(ui, id);
+            let mut blur = input.fit_blur;
+            if ui.checkbox(&mut blur, "Fit + Blur (lấp hai bên bằng hình mờ)").on_hover_text("Khi hình không phủ kín khung (ví dụ video dọc trên khung ngang)").changed() {
+                if let Some(i) = self.state.input_mut(id) {
+                    i.fit_blur = blur;
+                }
+            }
             ui.menu_button("🔲  Hình trong hình (PiP)", |ui| {
                 for slot in 0..PIP_SLOTS {
                     let on = self.state.pips[slot].as_ref().is_some_and(|p| p.input_id == id && p.enabled);
@@ -1737,13 +1868,32 @@ impl App {
             Dock::Settings => {
                 let s = &mut self.state.settings;
                 ui.horizontal(|ui| {
-                    ui.label("Độ phân giải Program:");
-                    for (w, h) in [(1280, 720), (1920, 1080)] {
-                        if ui.selectable_label(s.width == w && s.height == h, format!("{h}p")).clicked() {
+                    ui.label("Khung hình Program:");
+                    for (w, h, name, tip) in [
+                        (1280, 720, "720p", "16:9 ngang, nhẹ máy"),
+                        (1920, 1080, "1080p", "16:9 ngang — YouTube, Facebook, máy chiếu"),
+                        (3840, 2160, "4K", "16:9 ngang 3840×2160 — cần máy mạnh"),
+                        (1080, 1920, "Dọc 9:16", "1080×1920 — TikTok, Reels, Shorts"),
+                        (720, 1280, "Dọc 720", "720×1280 — dọc, nhẹ máy"),
+                        (1080, 1080, "Vuông 1:1", "1080×1080 — bài đăng vuông"),
+                    ] {
+                        if ui.selectable_label(s.width == w && s.height == h, name).on_hover_text(tip).clicked() {
                             s.width = w;
                             s.height = h;
                         }
                     }
+                    ui.menu_button("Tự nhập…", |ui| {
+                        ui.horizontal(|ui| {
+                            ui.add(egui::DragValue::new(&mut s.width).range(320..=7680).speed(8).suffix(" ngang"));
+                            ui.label("×");
+                            ui.add(egui::DragValue::new(&mut s.height).range(240..=4320).speed(8).suffix(" cao"));
+                        });
+                        s.width &= !1;
+                        s.height &= !1;
+                        ui.label(RichText::new("Số chẵn; tối đa 7680×4320").small().color(MUTED));
+                    });
+                    ui.separator();
+                    ui.checkbox(&mut s.fit_blur_all, "Fit + Blur").on_hover_text("Khoảng trống hai bên hình (camera ngang trên khung dọc, video dọc trên khung ngang) được lấp bằng chính hình đó phóng to và làm mờ. Bật riêng từng nguồn ở menu chuột phải ô nguồn.");
                     ui.separator();
                     ui.label("FPS:");
                     for f in [25, 30, 50, 60] {
