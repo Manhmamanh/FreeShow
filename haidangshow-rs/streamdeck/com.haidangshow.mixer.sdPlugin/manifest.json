@@ -249,6 +249,23 @@
 			]
 		},
 		{
+			"Name": "Tên kế tiếp",
+			"UUID": "com.haidangshow.mixer.names",
+			"Icon": "imgs/actions/names/icon",
+			"Tooltip": "Danh sách tên khách / chữ chạy từ Excel, CSV, Google Sheets: tên kế tiếp, tên trước, tải lại",
+			"Controllers": [
+				"Keypad"
+			],
+			"PropertyInspectorPath": "ui/inspector.html",
+			"UserTitleEnabled": false,
+			"States": [
+				{
+					"Image": "imgs/actions/names/key",
+					"ShowTitle": false
+				}
+			]
+		},
+		{
 			"Name": "Đồng hồ / bấm giờ",
 			"UUID": "com.haidangshow.mixer.timer",
 			"Icon": "imgs/actions/timer/icon",

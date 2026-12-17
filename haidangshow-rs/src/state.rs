@@ -143,6 +143,15 @@ pub struct Input {
     /// mixes the sound goes to: bit 0 master, bits 1..=7 buses A–G
     #[serde(default = "master_route")]
     pub route: u8,
+    /// PTZ shot: picking this source recalls preset `.1` (0-based) of PTZ camera `.0`
+    #[serde(default)]
+    pub ptz_shot: Option<(usize, u8)>,
+    /// sound delay in ms (wireless mic ahead of an HDMI camera)
+    #[serde(default)]
+    pub audio_delay_ms: u32,
+    /// heard on the headphone (cue / PFL) output
+    #[serde(default)]
+    pub cue: bool,
 }
 
 fn master_route() -> u8 {
@@ -228,6 +237,9 @@ impl Input {
             fit_blur: false,
             audio_fx: Default::default(),
             route: crate::audio::ROUTE_MASTER,
+            ptz_shot: None,
+            audio_delay_ms: 0,
+            cue: false,
         }
     }
     /// the crop, when it is not the whole picture (kept valid: at least 2 % each way)
@@ -438,6 +450,9 @@ pub struct Settings {
     /// LAN remote control (phone, Companion, Stream Deck…)
     pub remote_enabled: bool,
     pub remote_port: u16,
+    /// vMix-style tally on TCP 8099 (Tally Arbiter, Wi-Fi tally lights); read only
+    #[serde(default)]
+    pub vmix_tally: bool,
     /// access key carried by every remote request
     pub remote_key: String,
     /// livestream destinations (keys stay on this machine)
@@ -473,6 +488,7 @@ impl Default for Settings {
             tile_width: 210.0,
             tiles_one_row: false,
             remote_enabled: false,
+            vmix_tally: false,
             remote_port: 8090,
             remote_key: String::new(),
             stream: Default::default(),

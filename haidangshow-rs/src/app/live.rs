@@ -58,6 +58,10 @@ pub(super) struct Live {
     remote: Option<Remote>,
     remote_key: String,
     remote_error: Option<(String, Instant)>,
+    /// vMix tally server (port 8099) and its error
+    vmix: Option<crate::vmix_tally::TallyServer>,
+    vmix_error: Option<String>,
+    vmix_at: Instant,
     state_json_at: Instant,
     dur_input: String,
     /// audio meters: peak hold (dB, since)
@@ -122,6 +126,9 @@ impl Default for Live {
             group_filter: None,
             score_undo: Vec::new(),
             qr_page: 0,
+            vmix: None,
+            vmix_error: None,
+            vmix_at: Instant::now(),
             titles: Default::default(),
             ov_tab: OvTab::default(),
             lower_feed: Default::default(),
@@ -342,7 +349,31 @@ impl App {
     // ------------------------------------------------------------ per frame
 
     /// overlay renderer, weather, remote control, laser trail
+    /// vMix tally: start / stop with the setting, refresh 10 times a second
+    fn sync_vmix_tally(&mut self) {
+        if !self.state.settings.vmix_tally {
+            self.live.vmix = None;
+            self.live.vmix_error = None;
+            return;
+        }
+        if self.live.vmix.is_none() && self.live.vmix_error.is_none() {
+            match crate::vmix_tally::TallyServer::start(8099) {
+                Ok(s) => self.live.vmix = Some(s),
+                Err(e) => self.live.vmix_error = Some(e),
+            }
+        }
+        if self.live.vmix_at.elapsed() < Duration::from_millis(100) {
+            return;
+        }
+        self.live.vmix_at = Instant::now();
+        let Some(srv) = &self.live.vmix else { return };
+        let on_air = self.on_air_ids();
+        let list: Vec<crate::vmix_tally::TallyInput> = self.state.inputs.iter().map(|i| crate::vmix_tally::TallyInput { name: &i.name, kind: i.kind.label(), program: on_air.contains(&i.id), preview: self.state.preview == Some(i.id) }).collect();
+        srv.update(&list);
+    }
+
     pub(super) fn sync_live(&mut self) {
+        self.sync_vmix_tally();
         let (w, h, fps) = (self.state.settings.width, self.state.settings.height, self.state.settings.fps);
         // graphics are drawn on the CPU: at most 1920 on the long side (scaled up on the GPU)
         let k = (1920.0 / w.max(h) as f32).min(1.0);
@@ -444,6 +475,11 @@ impl App {
         (overlays, zoom)
     }
 
+    fn data_json(&self, ds: &crate::datasource::DataSource, feed: &crate::datasource::Feed) -> serde_json::Value {
+        let rows = feed.rows();
+        serde_json::json!({"active": ds.active() && rows > 0, "row": ds.row.min(rows.saturating_sub(1)) + 1, "rows": rows})
+    }
+
     fn state_json(&self) -> String {
         let (timer, _, _) = self.live.timer.display(&self.state.overlays.timer, now_secs());
         let inputs: Vec<serde_json::Value> = self.state.inputs.iter().enumerate().filter(|(_, i)| i.kind.has_picture()).map(|(n, i)| serde_json::json!({"n": n + 1, "id": i.id, "name": i.name, "kind": i.kind.label()})).collect();
@@ -498,6 +534,11 @@ impl App {
             "status": self.status_json(),
             "pips": pips,
             "transition": self.state.transition.label(),
+            // name lists (data sources) of the lower third and the ticker
+            "data": {
+                "lower": self.data_json(&self.state.overlays.lower_data, &self.live.lower_feed),
+                "ticker": self.data_json(&self.state.overlays.ticker_data, &self.live.ticker_feed),
+            },
             "transitions": TransitionKind::ALL.iter().map(|t| t.label()).collect::<Vec<_>>(),
             "in_transition": self.transition.is_some(),
             "ftb": self.ftb_return.is_some(),
@@ -1818,6 +1859,19 @@ impl App {
                             _ => "Quét bằng điện thoại (cùng Wi-Fi): CUT/AUTO, chọn nguồn, tên khách, chữ chạy, đồng hồ, tỷ số, laser.",
                         };
                         ui.label(RichText::new(how).small().color(MUTED));
+                        if qr_page == 5 {
+                            ui.add_space(4.0);
+                            ui.checkbox(&mut self.state.settings.vmix_tally, "Giả lập tally vMix (cổng 8099)").on_hover_text("Cho Tally Arbiter, đèn tally Wi-Fi và phần mềm viết cho vMix: thêm nguồn kiểu vMix, IP máy này. Chỉ gửi trạng thái, không nhận lệnh điều khiển.");
+                            match (&self.live.vmix, &self.live.vmix_error) {
+                                (_, Some(e)) => {
+                                    ui.label(RichText::new(e).small().color(WARN));
+                                }
+                                (Some(_), _) => {
+                                    ui.label(RichText::new(format!("Đang chạy: {}:8099 · số nguồn = thứ tự ô nguồn", remote::local_ip())).small().color(PVW));
+                                }
+                                _ => {}
+                            }
+                        }
                     }
                     (None, Some(e)) => {
                         ui.label(RichText::new(e).color(WARN));

@@ -5,6 +5,7 @@ pub mod dsp;
 pub mod replay;
 pub mod ptz;
 pub mod midi;
+pub mod vmix_tally;
 pub mod ffmpeg;
 pub mod recorder;
 pub mod stream;

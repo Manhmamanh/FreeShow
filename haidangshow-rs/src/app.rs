@@ -650,7 +650,11 @@ impl App {
             return;
         }
         if input.kind.has_picture() {
+            let changed = self.state.preview != Some(id);
             self.state.preview = Some(id);
+            if changed {
+                self.ptz_shot(id);
+            }
         }
     }
 
@@ -1856,6 +1860,7 @@ impl App {
                     i.fit_blur = blur;
                 }
             }
+            self.ptz_shot_menu(ui, id, input.ptz_shot);
             ui.menu_button("🔲  Hình trong hình (PiP)", |ui| {
                 for slot in 0..PIP_SLOTS {
                     let on = self.state.pips[slot].as_ref().is_some_and(|p| p.input_id == id && p.enabled);

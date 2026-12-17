@@ -57,10 +57,59 @@ impl App {
     pub(super) fn ptz_recall(&mut self, i: usize, p: u8) {
         self.ptz_send(i, visca::recall(p));
         if let Some(id) = self.state.settings.ptz.get(i).and_then(|c| c.input) {
-            if self.state.program != Some(id) {
-                self.set_preview(id);
+            // straight to Preview: set_preview would also run that source's own PTZ shot
+            if self.state.program != Some(id) && self.state.input(id).is_some_and(|i| i.kind.has_picture()) {
+                self.state.preview = Some(id);
             }
         }
+    }
+
+    /// a source with a PTZ shot went to Preview: move its camera there, unless that camera is
+    /// on air now through another source (the move would be seen live)
+    pub(super) fn ptz_shot(&mut self, id: u32) {
+        let Some((cam, preset)) = self.state.input(id).and_then(|i| i.ptz_shot) else { return };
+        let Some(c) = self.state.settings.ptz.get(cam) else { return };
+        let on_air = self.on_air_ids();
+        let busy = on_air.iter().filter(|&&o| o != id).any(|&o| c.input == Some(o) || self.state.input(o).is_some_and(|i| i.ptz_shot.is_some_and(|(k, _)| k == cam)));
+        if busy {
+            let name = c.name.clone();
+            self.toast(format!("{name} đang lên sóng — không xoay camera (chọn lại khi camera rảnh)"));
+            return;
+        }
+        self.ptz_send(cam, visca::recall(preset));
+    }
+
+    /// menu on a source tile: tie it to a PTZ camera preset
+    pub(super) fn ptz_shot_menu(&mut self, ui: &mut egui::Ui, id: u32, current: Option<(usize, u8)>) {
+        if self.state.settings.ptz.is_empty() {
+            return;
+        }
+        let label = match current.and_then(|(c, p)| self.state.settings.ptz.get(c).map(|cam| (cam, p))) {
+            Some((cam, p)) => format!("📷  Góc PTZ: {} · {}", cam.name, preset_name(cam, p)),
+            None => "📷  Góc PTZ khi chọn nguồn: tắt".to_string(),
+        };
+        ui.menu_button(label, |ui| {
+            ui.label(RichText::new("Chọn nguồn này (Preview) là camera tự xoay tới góc đã lưu").small().color(MUTED));
+            let mut pick: Option<Option<(usize, u8)>> = None;
+            if ui.selectable_label(current.is_none(), "Tắt").clicked() {
+                pick = Some(None);
+            }
+            for (c, cam) in self.state.settings.ptz.iter().enumerate() {
+                ui.menu_button(&cam.name, |ui| {
+                    for p in 0..8u8 {
+                        if ui.selectable_label(current == Some((c, p)), format!("{}. {}", p + 1, preset_name(cam, p))).clicked() {
+                            pick = Some(Some((c, p)));
+                        }
+                    }
+                });
+            }
+            if let Some(v) = pick {
+                if let Some(i) = self.state.input_mut(id) {
+                    i.ptz_shot = v;
+                }
+                ui.close_menu();
+            }
+        });
     }
 
     pub(super) fn ptz_home(&mut self, i: usize) {
@@ -374,4 +423,8 @@ impl App {
             }
         });
     }
+}
+
+fn preset_name(cam: &PtzCamera, p: u8) -> String {
+    cam.presets.get(p as usize).map(|s| s.trim()).filter(|s| !s.is_empty()).map(str::to_string).unwrap_or_else(|| format!("Preset {}", p + 1))
 }

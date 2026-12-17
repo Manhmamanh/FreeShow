@@ -171,6 +171,22 @@ export const ACTIONS = {
 			return { icon: it === "all" ? "off" : "layers", label: OVERLAY_NAMES[it], sub: it === "all" ? "" : sub, tone: on ? "orange" : "idle" };
 		},
 	},
+	names: {
+		name: "Tên kế tiếp",
+		tooltip: "Danh sách tên khách / chữ chạy từ Excel, CSV, Google Sheets: tên kế tiếp, tên trước, tải lại",
+		fields: [
+			{ key: "target", label: "Danh sách", type: "select", options: opt({ lower: "Tên khách (lower third)", ticker: "Chữ chạy" }), default: "lower" },
+			{ key: "op", label: "Khi bấm", type: "select", options: opt({ next: "Tên kế tiếp", prev: "Tên trước", reload: "Tải lại danh sách" }), default: "next" },
+		],
+		run: (s) => [{ action: "data", target: s.target || "lower", op: s.op || "next" }],
+		face: (s, st) => {
+			const d = st?.data?.[s.target || "lower"];
+			const label = { next: "Tên kế tiếp", prev: "Tên trước", reload: "Tải lại" }[s.op || "next"];
+			if (!d?.active) return { icon: "list", label, sub: st ? "Chưa có danh sách" : "", tone: "dim" };
+			const name = (s.target || "lower") === "lower" ? st?.overlays?.lower?.name || "" : "";
+			return { icon: s.op === "reload" ? "undo" : s.op === "prev" ? "prev" : "next", label, sub: `${d.row}/${d.rows}${name ? " · " + name : ""}`, tone: "blue" };
+		},
+	},
 	timer: {
 		name: "Đồng hồ / bấm giờ",
 		tooltip: "Chạy / dừng / đặt lại đồng hồ đếm giờ hoặc giờ trận đấu",
@@ -301,6 +317,7 @@ const ICONS = {
 	cut: '<circle cx="6" cy="18" r="3"/><circle cx="18" cy="18" r="3"/><path d="M8.2 15.8L19 4M15.8 15.8L5 4"/>',
 	timer: '<circle cx="12" cy="13.5" r="7.5"/><path d="M12 9.5v4l2.8 1.8M9 2.5h6M12 2.5V6"/>',
 	score: '<rect x="2.5" y="6" width="19" height="12" rx="2"/><path d="M12 6v12M6.5 10v4M17.5 10v4"/>',
+	list: '<path d="M8 6h13M8 12h13M8 18h13"/><circle cx="3.5" cy="6" r="1" fill="currentColor"/><circle cx="3.5" cy="12" r="1" fill="currentColor"/><circle cx="3.5" cy="18" r="1" fill="currentColor"/>',
 	music: '<path d="M9 18V5l11-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/>',
 	cam: '<rect x="2.5" y="6" width="13" height="12" rx="2.5"/><path d="M15.5 10.5l6-3.5v10l-6-3.5z"/>',
 	ftb: '<circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor"/>',
