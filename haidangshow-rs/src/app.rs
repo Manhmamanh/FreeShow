@@ -34,6 +34,7 @@ mod tiles;
 mod vcam;
 mod titles;
 mod show;
+mod vertical;
 use live::Live;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -221,6 +222,8 @@ pub struct App {
     return_hub: Option<Arc<crate::guest_return::VideoHub>>,
     guest_returns: HashMap<u32, crate::guest_return::ReturnFeed>,
     return_error: Option<Instant>,
+    /// 9:16 copy recorded / streamed beside the program
+    vertical: vertical::VerticalOut,
     ndi_out_key: String,
     ndi_out_error: Option<(String, Instant)>,
     displays: Vec<Display>,
@@ -345,6 +348,7 @@ impl App {
             return_hub: None,
             guest_returns: HashMap::new(),
             return_error: None,
+            vertical: Default::default(),
             ndi_out_key: String::new(),
             ndi_out_error: None,
             displays: output::displays(),
@@ -897,6 +901,10 @@ impl App {
     // ------------------------------------------------------------- recording
 
     fn toggle_rec(&mut self) {
+        // the vertical copy follows REC when asked to
+        if self.state.settings.vertical.with_rec && self.vertical_recording() == self.recording.is_some() && crate::vertical::strip_width(self.state.settings.width, self.state.settings.height).is_some() {
+            self.toggle_vertical_rec();
+        }
         if let Some((rec, _)) = self.recording.take() {
             self.shared.plan.lock().unwrap().record = None;
             match rec.stop() {
@@ -907,7 +915,7 @@ impl App {
         }
         let s = &self.state.settings;
         let folder = s.record_folder.clone().map(PathBuf::from).unwrap_or_else(recorder::default_folder);
-        let cfg = RecordConfig { path: folder.join(recorder::timestamped_name("REC")), width: s.width, height: s.height, fps: s.fps, video_bitrate_kbps: s.video_bitrate_kbps };
+        let cfg = RecordConfig { path: folder.join(recorder::timestamped_name("REC")), width: s.width, height: s.height, fps: s.fps, video_bitrate_kbps: s.video_bitrate_kbps, vf: None };
         match Recorder::start(cfg, Some(self.engine.tap_master())) {
             Ok(rec) => {
                 let slot = rec.frame_slot();
@@ -936,7 +944,7 @@ impl App {
             }
             let Some(source) = self.running.get(&id).and_then(|r| r.picture.clone()) else { continue };
             let clean: String = name.chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).collect();
-            let cfg = RecordConfig { path: folder.join(recorder::timestamped_name(&format!("ISO_{clean}"))), width: source.width, height: source.height, fps, video_bitrate_kbps: 10_000 };
+            let cfg = RecordConfig { path: folder.join(recorder::timestamped_name(&format!("ISO_{clean}"))), width: source.width, height: source.height, fps, video_bitrate_kbps: 10_000, vf: None };
             let audio = has_mic.then(|| self.engine.channel(id).tap());
             match Recorder::start(cfg, audio) {
                 Ok(recorder) => {
@@ -1010,7 +1018,7 @@ impl App {
             overlays.push(STINGER_ID);
         }
         let blur_fill = self.state.inputs.iter().filter(|i| i.fit_blur || self.state.settings.fit_blur_all).map(|i| i.id).collect();
-        let taps = self.return_hub.iter().map(|h| h.slot.clone()).collect();
+        let taps = self.return_hub.iter().map(|h| h.slot.clone()).chain(self.vertical_tap()).collect();
         *plan = Plan { program: self.state.program, transition: self.transition, pips, fx, width: self.state.settings.width, height: self.state.settings.height, fps: self.state.settings.fps, record, ndi, stream, overlays, zoom, scene: scene_draw, crops, active, thumb_fps, blur_fill, taps };
     }
 
@@ -2043,6 +2051,13 @@ impl App {
                     ui.add(egui::Slider::new(&mut self.state.settings.video_bitrate_kbps, 2000..=30000).suffix(" kbps"));
                 });
                 ui.label(RichText::new("REC ghi Program + tiếng tổng (Master). ISO ghi riêng từng camera kèm micro đã ghép (🎤 ở dải âm thanh). File luôn dài đúng thời gian bấm ghi.").small().color(MUTED));
+                ui.add_space(8.0);
+                icons::group(ui, "BẢN DỌC 9:16 SONG SONG", |ui| {
+                    ui.vertical(|ui| {
+                        ui.set_width(620.0);
+                        self.vertical_panel(ui);
+                    });
+                });
             }
             Dock::Pip => {
                 egui::ScrollArea::both().auto_shrink([false, true]).show(ui, |ui| {
@@ -2690,6 +2705,7 @@ impl eframe::App for App {
         self.sync_inputs();
         self.sync_ndi_output();
         self.sync_guest_returns();
+        self.sync_vertical();
         self.sync_replay();
         self.sync_midi();
         self.update_transition();
@@ -2799,6 +2815,7 @@ impl Drop for App {
             let _ = rec.stop();
         }
         self.stop_iso();
+        self.stop_vertical();
         let _ = self.state.save(&self.state_path);
         self.shared.stop();
         if let Some(t) = self.compositor.take() {

@@ -23,6 +23,8 @@ pub struct RecordConfig {
     pub height: u32,
     pub fps: u32,
     pub video_bitrate_kbps: u32,
+    /// FFmpeg video filter (the vertical copy scales its strip up)
+    pub vf: Option<String>,
 }
 
 /// live encoder figures (from FFmpeg -progress)
@@ -99,7 +101,8 @@ impl Recorder {
         if let Some(dir) = cfg.path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| format!("Không tạo được thư mục ghi: {e}"))?;
         }
-        let mut output = video_encoder_args(cfg.video_bitrate_kbps, cfg.fps);
+        let mut output = cfg.vf.iter().flat_map(|f| ["-vf".to_string(), f.clone()]).collect::<Vec<_>>();
+        output.extend(video_encoder_args(cfg.video_bitrate_kbps, cfg.fps));
         output.extend(["-pix_fmt", "yuv420p", "-movflags", "+faststart"].map(String::from));
         output.push(cfg.path.to_string_lossy().into_owned());
         Self::spawn(Spawn { width: cfg.width, height: cfg.height, fps: cfg.fps, audio_kbps: 192, output, path: cfg.path, live: None }, audio)
@@ -375,7 +378,7 @@ mod tests {
         ch.set_gain(1.0);
         let dir = std::env::temp_dir().join(format!("hds-rec-{}", std::process::id()));
         let path = dir.join("rec.mp4");
-        let rec = Recorder::start(RecordConfig { path: path.clone(), width: 320, height: 180, fps: 25, video_bitrate_kbps: 800 }, Some(engine.tap_master())).unwrap();
+        let rec = Recorder::start(RecordConfig { path: path.clone(), width: 320, height: 180, fps: 25, video_bitrate_kbps: 800, vf: None }, Some(engine.tap_master())).unwrap();
 
         // 1 s tone, 1 s nothing, 1 s tone, while frames arrive irregularly
         let tone: Vec<f32> = (0..480).flat_map(|i| {
@@ -413,7 +416,7 @@ mod tests {
         let engine = Engine::start(false);
         let dir = std::env::temp_dir().join(format!("hds-rec2-{}", std::process::id()));
         let path = dir.join("empty.mp4");
-        let rec = Recorder::start(RecordConfig { path: path.clone(), width: 320, height: 180, fps: 30, video_bitrate_kbps: 500 }, Some(engine.tap_master())).unwrap();
+        let rec = Recorder::start(RecordConfig { path: path.clone(), width: 320, height: 180, fps: 30, video_bitrate_kbps: 500, vf: None }, Some(engine.tap_master())).unwrap();
         std::thread::sleep(Duration::from_secs(2));
         let out = rec.stop().unwrap();
         let (v, a, mean) = probe(&out);

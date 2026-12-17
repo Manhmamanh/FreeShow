@@ -485,6 +485,9 @@ pub struct Settings {
     /// Social Stream Ninja session for audience comments (stays on this machine)
     #[serde(default)]
     pub ssn_session: String,
+    /// 9:16 copy recorded / streamed beside the program
+    #[serde(default)]
+    pub vertical: crate::vertical::VerticalSettings,
 }
 
 impl Default for Settings {
@@ -519,6 +522,7 @@ impl Default for Settings {
             fit_blur_all: false,
             recent_presets: vec![],
             ssn_session: String::new(),
+            vertical: Default::default(),
         }
     }
 }
@@ -678,6 +682,7 @@ impl MixerState {
         p.settings.remote_key.clear();
         p.settings.recent_presets.clear();
         p.settings.ssn_session.clear();
+        p.settings.vertical.target.key.clear();
         p
     }
 
@@ -695,6 +700,9 @@ impl MixerState {
         s.remote_port = mine.remote_port;
         s.remote_key = mine.remote_key.clone();
         s.ssn_session = mine.ssn_session.clone();
+        if s.vertical.target.server == mine.vertical.target.server {
+            s.vertical.target.key = mine.vertical.target.key.clone();
+        }
         s.record_folder = mine.record_folder.clone();
         s.output_display = mine.output_display;
         s.ui_scale = mine.ui_scale;
