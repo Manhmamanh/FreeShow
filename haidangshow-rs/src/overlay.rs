@@ -462,6 +462,10 @@ pub struct Overlays {
     pub score: Score,
     pub lower: LowerThird,
     pub ticker: Ticker,
+    /// rows for the lower third (name, title) from a sheet / feed
+    pub lower_data: crate::datasource::DataSource,
+    /// headlines for the ticker from a sheet / RSS / JSON
+    pub ticker_data: crate::datasource::DataSource,
 }
 
 impl Overlays {

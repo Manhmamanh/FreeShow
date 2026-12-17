@@ -18,6 +18,7 @@ use crate::state::{input_gain, InputKind, MixerState, TransitionKind, Transition
 use eframe::egui::{self, Color32, CornerRadius, RichText, Sense, Stroke, StrokeKind};
 
 mod crop;
+mod data;
 mod golive;
 mod icons;
 mod live;

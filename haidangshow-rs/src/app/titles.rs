@@ -171,9 +171,13 @@ impl App {
         };
         let mut look = std::mem::take(&mut l.style);
         let style = (l.design != TitleDesign::Html).then_some(("lower", &mut look, true));
+        let ds = &mut self.state.overlays.lower_data;
+        let feed = &self.live.lower_feed;
+        let mut data_act = None;
         detail(ui, Icon::Person, "Tên khách / tiêu đề", &mut on, style, 470.0, |ui| {
             ui.add(egui::TextEdit::singleline(&mut l.name).hint_text("Họ tên").desired_width(f32::INFINITY));
             ui.add(egui::TextEdit::singleline(&mut l.title).hint_text("Chức danh / đơn vị").desired_width(f32::INFINITY));
+            data_act = super::data::data_section(ui, ds, feed, true);
 
             ui.add_space(4.0);
             ui.label(RichText::new(format!("Mẫu dựng sẵn ({}) — đang dùng: {}", TitleDesign::BUILTIN.len(), l.design.label())).small().color(MUTED));
@@ -254,7 +258,14 @@ impl App {
             }
         });
         l.style = look;
+        // switched off by hand: no row change waiting any more
+        if l.enabled && !on {
+            self.live.lower_swap = None;
+        }
         l.enabled = on;
+        if let Some(a) = data_act {
+            self.data_act(true, a);
+        }
         match act {
             Some(Act::Next) => {
                 if let Some(p) = &self.live.titles.template {

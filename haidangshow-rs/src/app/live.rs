@@ -73,6 +73,14 @@ pub(super) struct Live {
     pub(super) titles: super::titles::Titles,
     /// overlay chosen in the "Lớp phủ" list (its settings open beside it)
     ov_tab: OvTab,
+    /// data sources of the lower third and the ticker
+    pub(super) lower_feed: crate::datasource::Feed,
+    pub(super) ticker_feed: crate::datasource::Feed,
+    /// Auto Next / ◀ ▶ while the title is on air: hide, then this row after the slide-out
+    pub(super) lower_swap: Option<(Instant, usize)>,
+    /// row + table version written into the lower third / ticker last
+    pub(super) lower_applied: Option<(usize, usize, Option<usize>, u64)>,
+    pub(super) ticker_applied: Option<(usize, Option<usize>, u64)>,
 }
 
 /// the overlays in the "Lớp phủ" list
@@ -116,6 +124,11 @@ impl Default for Live {
             qr_page: 0,
             titles: Default::default(),
             ov_tab: OvTab::default(),
+            lower_feed: Default::default(),
+            ticker_feed: Default::default(),
+            lower_swap: None,
+            lower_applied: None,
+            ticker_applied: None,
         }
     }
 }
@@ -409,6 +422,7 @@ impl App {
             }
         }
 
+        self.sync_data();
         let scene = Scene { overlays: self.state.overlays.clone(), timer: self.live.timer, match_clock: self.live.match_clock, weather, ink: self.live.ink.clone(), tags: self.scene_tags() };
         if let Some(o) = self.live.overlay.as_mut() {
             o.update(&scene);
@@ -619,6 +633,19 @@ impl App {
                     }
                 }
                 o.lower.enabled = c.get("on") != Some("0");
+            }
+            // data&target=lower|ticker&op=next|prev|reload|row&n=3
+            "data" => {
+                let lower = c.get("target") != Some("ticker");
+                let act = match c.get("op").unwrap_or("next") {
+                    "prev" => Some(super::data::DataAct::Step(-1)),
+                    "reload" => Some(super::data::DataAct::Reload),
+                    "row" => c.get("n").and_then(|n| n.parse::<usize>().ok()).and_then(|n| n.checked_sub(1)).map(super::data::DataAct::Go),
+                    _ => Some(super::data::DataAct::Step(1)),
+                };
+                if let Some(a) = act {
+                    self.data_act(lower, a);
+                }
             }
             "match" => match c.get("op").unwrap_or("toggle") {
                 "start" => self.live.match_clock.start(),
@@ -1655,11 +1682,15 @@ impl App {
 
     fn card_ticker(&mut self, ui: &mut egui::Ui) {
         let t = &mut self.state.overlays.ticker;
+        let ds = &mut self.state.overlays.ticker_data;
+        let feed = &self.live.ticker_feed;
+        let mut act = None;
         let mut on = t.enabled;
         let style = Some(("ticker", &mut t.style, false));
         detail(ui, Icon::Ticker, "Chữ chạy", &mut on, style, 420.0, |ui| {
             ui.add(egui::TextEdit::singleline(&mut t.label).hint_text("Nhãn, vd: TIN NHANH").desired_width(f32::INFINITY));
-            ui.add(egui::TextEdit::multiline(&mut t.text).hint_text("Nội dung chạy chân màn hình").desired_rows(3).desired_width(f32::INFINITY));
+            ui.add_enabled(!ds.active(), egui::TextEdit::multiline(&mut t.text).hint_text("Nội dung chạy chân màn hình").desired_rows(3).desired_width(f32::INFINITY));
+            act = super::data::data_section(ui, ds, feed, false);
             ui.horizontal(|ui| {
                 ui.label("Tốc độ");
                 ui.add(egui::Slider::new(&mut t.speed, 40.0..=400.0).show_value(false));
@@ -1671,6 +1702,9 @@ impl App {
             });
         });
         t.enabled = on;
+        if let Some(a) = act {
+            self.data_act(false, a);
+        }
     }
 
     fn card_logo(&mut self, ui: &mut egui::Ui) {
