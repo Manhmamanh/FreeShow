@@ -265,7 +265,7 @@ http://IP:8090/api/cmd?k=MA&action=ptz&cam=1&preset=2          gọi preset PTZ 
 http://IP:8090/tally?k=MA&n=1                                  trang Tally cho camera 1
 http://IP:8090/program.jpg?k=MA                                ảnh Program hiện tại (JPEG)
 ```
-Bitfocus Companion: module *Generic HTTP* → GET URL ở trên. Đổi mã truy cập thì link cũ hết hiệu lực.
+Bitfocus Companion: module *Generic HTTP* → GET URL ở trên. Đổi mã truy cập thì link cũ hết hiệu lực. Mã mới dài 8 ký tự; một máy nhập sai mã 10 lần trong 1 phút sẽ bị chặn 1 phút (máy khác vẫn dùng bình thường).
 
 `/api/state` còn có `rec`, `live`, `status` (fps, tín hiệu 0/1/2, thời gian on-air, có tiếng), `pips`, `audio` (nguồn có tiếng + đang tắt tiếng), `transition`, `ink_tool`, `page` (trang tài liệu đang chiếu).
 
@@ -331,6 +331,7 @@ FFmpeg đóng gói không có SRT, nên dùng UDP/NDI để vào OBS.
 | ← → / PgUp PgDn | Đổi trang tài liệu |
 | P L S Z D H K E · O U A R T | Công cụ trình chiếu (khi thanh ✏ mở); Esc tắt; Ctrl/⌘+Z hoàn tác |
 | L (thanh ✏ đóng) | Đổi bố cục kế tiếp |
+| T-bar | Kéo hết cỡ là xong chuyển cảnh, tay cầm nằm lại ở cuối; lần sau kéo ngược về để chuyển tiếp (như bàn ATEM/vMix) |
 | M / R | Replay: đánh dấu / phát lại lần đánh dấu cuối (khi đã thêm nguồn Replay) |
 | Nhấp đúp ô | Lên sóng ngay |
 | Chuột phải ô | Đổi tên, FX, ✂ cắt khung / nhân bản, PiP, tự chuyển trang, xoá… |

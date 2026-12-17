@@ -37,6 +37,11 @@ export const ACTIONS = {
 		face: (s, st) => {
 			const inp = inputAt(st, s.n || 1);
 			if (!inp) return { icon: "cam", label: `Nguồn ${s.n || 1}`, sub: st ? "Chưa có" : "", tone: "dim" };
+			// music / microphone sources only have sound: a press plays or stops them
+			if (inp.audio_only) {
+				const music = inp.kind === "Nhạc";
+				return { icon: music ? "music" : "mic", label: inp.name, sub: music ? (inp.playing ? "▶ Đang phát" : "Bấm để phát") : inp.muted ? "Đang tắt tiếng" : "Micro", tone: inp.playing ? "green" : "idle", ring: inp.playing ? "green" : null };
+			}
 			const pgm = st.program === inp.id, pvw = st.preview === inp.id;
 			return { icon: "cam", label: inp.name, sub: pgm ? "● ON AIR" : pvw ? "PREVIEW" : `Nguồn ${inp.n}`, tone: pgm ? "red" : pvw ? "green" : "idle", ring: pgm ? "red" : pvw ? "green" : null };
 		},
@@ -296,6 +301,7 @@ const ICONS = {
 	cut: '<circle cx="6" cy="18" r="3"/><circle cx="18" cy="18" r="3"/><path d="M8.2 15.8L19 4M15.8 15.8L5 4"/>',
 	timer: '<circle cx="12" cy="13.5" r="7.5"/><path d="M12 9.5v4l2.8 1.8M9 2.5h6M12 2.5V6"/>',
 	score: '<rect x="2.5" y="6" width="19" height="12" rx="2"/><path d="M12 6v12M6.5 10v4M17.5 10v4"/>',
+	music: '<path d="M9 18V5l11-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/>',
 	cam: '<rect x="2.5" y="6" width="13" height="12" rx="2.5"/><path d="M15.5 10.5l6-3.5v10l-6-3.5z"/>',
 	ftb: '<circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor"/>',
 	swap: '<path d="M4 8h14l-3.5-3.5M20 16H6l3.5 3.5"/>',

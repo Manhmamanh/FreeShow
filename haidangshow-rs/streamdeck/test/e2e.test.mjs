@@ -60,12 +60,15 @@ test("plugin drives the mixer and draws live keys", { skip: !LINK && "HDS_LINK n
 	};
 	try {
 		await sleep(500);
+		// the source key uses a source that is not on air (an on-air key shows ON AIR, not PREVIEW)
+		const before = await mixerState();
+		const first = before.inputs.find((i) => i.id !== before.program) || before.inputs[0];
+		assert.ok(first, "the mixer needs at least one picture source");
+		keys.k1[1].n = String(first.n);
 		Object.keys(keys).forEach(appear);
 		await sleep(1500);
 		for (const k of Object.keys(keys)) assert.ok(images.get(k), `key ${k} drawn`);
-		const before = await mixerState();
-		const first = before.inputs[0];
-		// source 1 to preview: its key turns into PREVIEW
+		// that source to preview: its key turns into PREVIEW
 		press("k1");
 		await sleep(900);
 		let st = await mixerState();

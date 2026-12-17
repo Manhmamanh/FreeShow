@@ -171,6 +171,9 @@ pub struct App {
     logo: Option<egui::TextureHandle>,
     transition: Option<TransitionState>,
     tbar: f32,
+    /// T-bar finished at the far end: like a hardware T-bar the handle stays there and the
+    /// next transition runs back the other way (end → start)
+    tbar_flip: bool,
     ftb_return: Option<u32>,
     recording: Option<(Recorder, FrameSlot)>,
     golive: golive::GoLive,
@@ -297,6 +300,7 @@ impl App {
             logo: None,
             transition: None,
             tbar: 0.0,
+            tbar_flip: false,
             ftb_return: None,
             recording: None,
             golive: Default::default(),
@@ -665,7 +669,7 @@ impl App {
                 self.state.preview = old;
             }
         }
-        self.tbar = 0.0;
+        self.tbar = if self.tbar_flip { 1.0 } else { 0.0 };
     }
 
     /// CUT / AUTO from preview to program
@@ -804,10 +808,13 @@ impl App {
         if self.live.locked {
             return;
         }
-        self.tbar = value;
         if self.transition.as_ref().is_some_and(|t| t.auto.is_some()) {
             return;
         }
+        self.tbar = value;
+        // handle position → progress; after a finished pull the direction is reversed, so a
+        // handle held at the end does nothing until it is pulled back
+        let value = if self.tbar_flip { 1.0 - value } else { value };
         if value <= 0.001 {
             self.transition = None;
             return;
@@ -821,6 +828,7 @@ impl App {
         let c = self.state.trans.dip_color;
         self.transition = Some(TransitionState { from, to, kind, progress: value, auto: None, opts: [c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0, 0.0] });
         if value >= 0.999 {
+            self.tbar_flip = !self.tbar_flip;
             self.finish_transition();
         }
     }
@@ -1760,7 +1768,10 @@ impl App {
         }
         // T-bar: a wide handle, drag left/right
         ui.label(RichText::new("T-BAR").small().color(MUTED));
-        let v = self.transition.as_ref().map(|t| t.progress).unwrap_or(self.tbar);
+        let v = match &self.transition {
+            Some(t) if t.auto.is_some() => if self.tbar_flip { 1.0 - t.progress } else { t.progress },
+            _ => self.tbar,
+        };
         let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 30.0 * k), Sense::click_and_drag());
         if resp.dragged() || resp.clicked() {
             if let Some(p) = resp.interact_pointer_pos() {
@@ -2251,6 +2262,9 @@ impl App {
                     ("C", "Cắt (CUT)"),
                     ("B", "Fade đen / hiện lại"),
                     ("← → / PgUp PgDn", "Đổi trang tài liệu đang lên sóng (bút trình chiếu)"),
+                    ("L", "Đổi bố cục kế tiếp (khi thanh bút ✏ đang đóng)"),
+                    ("M / R", "Replay: đánh dấu / phát lại lần đánh dấu cuối"),
+                    ("T-bar", "Kéo hết cỡ là xong; lần sau kéo ngược lại để chuyển tiếp"),
                     ("Nhấp đúp ô nguồn", "Lên sóng ngay"),
                     ("Chuột phải ô nguồn", "Đổi tên, FX, PiP, tự chuyển trang, xoá…"),
                     ("Kéo-thả file", "Thêm video, ảnh, nhạc, PowerPoint, Excel, PDF"),
@@ -2484,10 +2498,13 @@ impl App {
             ui.spacing_mut().slider_width = 80.0;
             ui.add(egui::Slider::new(&mut self.state.settings.tile_width, 150.0..=360.0).show_value(false)).on_hover_text("Kích thước ô nguồn");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(RichText::new(format!("{} nguồn · {} PiP · {} ISO · F1: phím tắt", self.state.inputs.len(), self.state.active_pip_inputs().len(), self.iso.len())).small().color(MUTED));
-                if let Some((msg, at)) = &self.message {
-                    if at.elapsed() < Duration::from_secs(6) {
-                        ui.label(RichText::new(msg).color(Color32::WHITE).background_color(ACCENT));
+                // a message takes the status line's place and is cut to the room left (full text on hover)
+                match &self.message {
+                    Some((msg, at)) if at.elapsed() < Duration::from_secs(6) => {
+                        ui.add(egui::Label::new(RichText::new(format!(" {msg} ")).color(Color32::WHITE).background_color(ACCENT)).truncate()).on_hover_text(msg.as_str());
+                    }
+                    _ => {
+                        ui.add(egui::Label::new(RichText::new(format!("{} nguồn · {} PiP · {} ISO · F1: phím tắt", self.state.inputs.len(), self.state.active_pip_inputs().len(), self.iso.len())).small().color(MUTED)).truncate());
                     }
                 }
             });

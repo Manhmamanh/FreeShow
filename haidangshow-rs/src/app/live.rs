@@ -447,7 +447,7 @@ impl App {
     fn state_json(&self) -> String {
         let (timer, _, _) = self.live.timer.display(&self.state.overlays.timer, now_secs());
         let inputs: Vec<serde_json::Value> = self.state.inputs.iter().enumerate().filter(|(_, i)| i.kind.has_picture()).map(|(n, i)| serde_json::json!({"n": n + 1, "id": i.id, "name": i.name, "kind": i.kind.label()})).collect();
-        let audio: Vec<serde_json::Value> = self.state.inputs.iter().enumerate().filter(|(_, i)| matches!(i.kind, InputKind::Microphone | InputKind::AudioFile | InputKind::Video | InputKind::Guest | InputKind::Ndi | InputKind::Stream) || i.linked_mic.is_some()).map(|(n, i)| serde_json::json!({"n": n + 1, "id": i.id, "name": i.name, "muted": i.muted})).collect();
+        let audio: Vec<serde_json::Value> = self.state.inputs.iter().enumerate().filter(|(_, i)| matches!(i.kind, InputKind::Microphone | InputKind::AudioFile | InputKind::Video | InputKind::Guest | InputKind::Ndi | InputKind::Stream) || i.linked_mic.is_some()).map(|(n, i)| serde_json::json!({"n": n + 1, "id": i.id, "name": i.name, "muted": i.muted, "kind": i.kind.label(), "audio_only": !i.kind.has_picture(), "playing": self.playing.contains(&i.id)})).collect();
         let rec = match &self.recording {
             Some((r, _)) => {
                 let s = r.elapsed().as_secs();
@@ -601,19 +601,22 @@ impl App {
             "show" => {
                 let o = &mut self.state.overlays;
                 let item = c.get("item").unwrap_or("");
-                let on = c.get("on").unwrap_or("toggle");
+                let on = match c.get("on").unwrap_or("toggle") {
+                    "1" | "true" | "on" => Some(true),
+                    "0" | "false" | "off" => Some(false),
+                    _ => None,
+                };
                 if item == "all" {
-                    for k in ["logo", "info", "timer", "score", "lower", "ticker"] {
+                    const ALL: [&str; 6] = ["logo", "info", "timer", "score", "lower", "ticker"];
+                    // toggle: anything showing → hide all, nothing showing → show all
+                    let v = on.unwrap_or_else(|| !ALL.iter().any(|k| item_flag(o, k).is_some_and(|f| *f)));
+                    for k in ALL {
                         if let Some(f) = item_flag(o, k) {
-                            *f = on == "1" || on == "true";
+                            *f = v;
                         }
                     }
                 } else if let Some(f) = item_flag(o, item) {
-                    *f = match on {
-                        "1" | "true" | "on" => true,
-                        "0" | "false" | "off" => false,
-                        _ => !*f,
-                    };
+                    *f = on.unwrap_or(!*f);
                 }
             }
             "set" => {

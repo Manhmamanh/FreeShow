@@ -306,8 +306,13 @@ impl Painter {
                 let th = if has_title { tp * 1.6 } else { 0.0 };
                 let skew = 18.0 * s;
                 let lead = 26.0 * s;
-                let w1 = nw + 60.0 * s;
-                let w2 = tw + 50.0 * s;
+                // drawn bold and in capitals: measure exactly that
+                let name_up = name.to_uppercase();
+                let title_up = title.to_uppercase();
+                let nw = Self::text_width(&f.bold, np, &name_up);
+                let tw = if has_title { Self::text_width(&f.bold, tp, &title_up) } else { 0.0 };
+                let w1 = nw + 28.0 * s + 32.0 * s + skew;
+                let w2 = tw + 22.0 * s + 28.0 * s + skew;
                 let w = lead + w1.max(w2) + skew * 2.0;
                 let (x, y) = self.place(st, w, nh + th, m, res);
                 let k1 = stage(k, 0.0);
@@ -316,12 +321,12 @@ impl Painter {
                 let bx = x + lead + 6.0 * s;
                 let bw = w1 * k1;
                 para(pm, bx, y, bw, nh, skew, rgba(st.bg, st.bg_opacity.max(0.92)));
-                Self::text(pm, &f.bold, np, bx + 28.0 * s, y + (nh - lh(np)) / 2.0, &name.to_uppercase(), text, (bx, bx + bw + skew));
+                Self::text(pm, &f.bold, np, bx + 28.0 * s, y + (nh - lh(np)) / 2.0, &name_up, text, (bx, bx + bw + skew));
                 if has_title {
                     let tx = bx + skew * 0.4;
                     let tw2 = w2 * k2;
                     para(pm, tx, y + nh, tw2, th, skew * th / nh, accent);
-                    Self::text(pm, &f.bold, tp, tx + 22.0 * s, y + nh + (th - lh(tp)) / 2.0, &title.to_uppercase(), rgba(on(st.accent), 1.0), (tx, tx + tw2 + skew));
+                    Self::text(pm, &f.bold, tp, tx + 22.0 * s, y + nh + (th - lh(tp)) / 2.0, &title_up, rgba(on(st.accent), 1.0), (tx, tx + tw2 + skew));
                 }
             }
             TitleDesign::Pill => {
@@ -431,6 +436,8 @@ impl Painter {
                 let qw = Self::text_width(&f.bold, qp, "“") + 10.0 * s;
                 let np2 = np * 1.15;
                 let nw2 = Self::text_width(&f.bold, np2, name);
+                let title_up = title.to_uppercase();
+                let tw = if has_title { Self::text_width(&f.bold, tp, &title_up) } else { 0.0 };
                 let w = qw + nw2.max(tw);
                 let h = lh(np2) + if has_title { lh(tp) + 6.0 * s } else { 0.0 };
                 let (x0, y) = self.place(st, w, h, m, res);
@@ -442,7 +449,7 @@ impl Painter {
                 Self::text(pm, &f.bold, np2, x + qw + d, y + d, name, alpha(shadow, a), ALL);
                 Self::text(pm, &f.bold, np2, x + qw, y, name, alpha(text, a), ALL);
                 if has_title {
-                    Self::text(pm, &f.bold, tp, x + qw, y + lh(np2) + 6.0 * s, &title.to_uppercase(), alpha(accent, a), ALL);
+                    Self::text(pm, &f.bold, tp, x + qw, y + lh(np2) + 6.0 * s, &title_up, alpha(accent, a), ALL);
                 }
             }
             TitleDesign::Stack => {
@@ -712,6 +719,32 @@ mod tests {
             p.draw_title(&mut pm, &l2, 0.0, 12.0, Reserve::default());
             assert!(pm.data().iter().all(|b| *b == 0), "{} visible at k=0", d.id());
         }
+    }
+
+    /// Sport draws in bold capitals: the orange strip must end after the text, not cut it
+    #[test]
+    fn sport_strip_fits_capital_text() {
+        let l = LowerThird { name: "nguyễn hải đăng".into(), title: "giám đốc marketing khu vực miền bắc · f88".into(), design: TitleDesign::Sport, ..LowerThird::default() };
+        let (w, h) = (1280u32, 720u32);
+        let mut p = Painter::new(w, h);
+        let mut pm = Pixmap::new(w, h).unwrap();
+        p.draw_title(&mut pm, &l, 1.0, 12.0, Reserve::default());
+        let a = l.style.accent;
+        let near = |px: &[u8], c: [u8; 3]| (0..3).all(|i| (px[i] as i32 - c[i] as i32).abs() < 24);
+        let mut rows = 0;
+        for y in 0..h {
+            let row = &pm.data()[(y * w * 4) as usize..((y + 1) * w * 4) as usize];
+            // title strip rows only (the short lead block beside the name is skipped)
+            if row.chunks_exact(4).filter(|px| px[3] == 255 && near(px, a)).count() < 100 {
+                continue;
+            }
+            rows += 1;
+            // rightmost solid pixel of a strip row is the strip itself, never a letter
+            let last = row.chunks_exact(4).rposition(|px| px[3] == 255).unwrap();
+            let px = &row[last * 4..last * 4 + 4];
+            assert!(near(px, a) || near(px, l.style.bg), "row {y}: text sticks out of the strip ({px:?})");
+        }
+        assert!(rows > 10, "no accent strip drawn");
     }
 }
 

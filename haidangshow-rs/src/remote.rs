@@ -15,10 +15,10 @@
 use crossbeam_channel::{Receiver, Sender};
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{IpAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use crate::gpu::ProgramTap;
 use crate::overlay::OverlayTap;
 
@@ -51,14 +51,20 @@ impl Remote {
         let state = Arc::new(Mutex::new("{}".to_string()));
         let stop = Arc::new(AtomicBool::new(false));
         let (st, sp, k) = (state.clone(), stop.clone(), key.to_string());
+        let guard = Arc::new(Mutex::new(Guard::default()));
         std::thread::Builder::new()
             .name("remote".into())
             .spawn(move || {
                 while !sp.load(Ordering::Relaxed) {
                     match listener.accept() {
-                        Ok((stream, _)) => {
-                            let (tx, st, k, tap, program) = (tx.clone(), st.clone(), k.clone(), tap.clone(), program.clone());
-                            std::thread::spawn(move || handle(stream, &k, &tx, &st, &tap, &program));
+                        Ok((mut stream, peer)) => {
+                            if guard.lock().unwrap().blocked(peer.ip(), Instant::now()) {
+                                let _ = stream.set_nonblocking(false);
+                                respond(&mut stream, "429 Too Many Requests", "text/plain; charset=utf-8", "Nhập sai mã quá nhiều lần. Đợi 1 phút rồi quét lại mã QR.".as_bytes());
+                                continue;
+                            }
+                            let (tx, st, k, tap, program, guard) = (tx.clone(), st.clone(), k.clone(), tap.clone(), program.clone(), guard.clone());
+                            std::thread::spawn(move || handle(stream, &k, &tx, &st, &tap, &program, &guard, peer.ip()));
                         }
                         Err(_) => std::thread::sleep(Duration::from_millis(30)),
                     }
@@ -79,12 +85,53 @@ impl Drop for Remote {
     }
 }
 
-/// random 6-character access key
+/// random 8-character access key (older 6-character keys keep working)
 pub fn new_key() -> String {
     use rand::Rng;
     const CHARS: &[u8] = b"abcdefghjkmnpqrstuvwxyz23456789";
     let mut r = rand::thread_rng();
-    (0..6).map(|_| CHARS[r.gen_range(0..CHARS.len())] as char).collect()
+    (0..8).map(|_| CHARS[r.gen_range(0..CHARS.len())] as char).collect()
+}
+
+/// wrong keys per address: 10 misses within a minute lock that address out for a minute,
+/// so the key cannot be guessed by trying
+#[derive(Default)]
+struct Guard {
+    misses: HashMap<IpAddr, (u32, Instant)>,
+}
+
+impl Guard {
+    const MAX_MISSES: u32 = 10;
+    const WINDOW: Duration = Duration::from_secs(60);
+
+    fn blocked(&mut self, ip: IpAddr, now: Instant) -> bool {
+        match self.misses.get(&ip) {
+            Some((n, since)) if now.duration_since(*since) < Self::WINDOW => *n >= Self::MAX_MISSES,
+            Some(_) => {
+                self.misses.remove(&ip);
+                false
+            }
+            None => false,
+        }
+    }
+
+    fn record(&mut self, ip: IpAddr, ok: bool, now: Instant) {
+        if ok {
+            return;
+        }
+        let e = self.misses.entry(ip).or_insert((0, now));
+        if now.duration_since(e.1) >= Self::WINDOW {
+            *e = (0, now);
+        }
+        e.0 += 1;
+        if e.0 >= Self::MAX_MISSES {
+            // the lock-out runs a full minute from the last miss
+            e.1 = now;
+        }
+        if self.misses.len() > 4096 {
+            self.misses.retain(|_, (_, since)| now.duration_since(*since) < Self::WINDOW);
+        }
+    }
 }
 
 /// this machine's address in the local network (no packet is sent)
@@ -141,7 +188,9 @@ fn respond_with(stream: &mut TcpStream, status: &str, kind: &str, extra: &str, b
     let _ = stream.write_all(body);
 }
 
-fn handle(mut stream: TcpStream, key: &str, tx: &Sender<Command>, state: &Mutex<String>, tap: &OverlayTap, program: &ProgramTap) {
+/// answers one request; a wrong access key counts as a miss for `peer`
+#[allow(clippy::too_many_arguments)]
+fn handle(mut stream: TcpStream, key: &str, tx: &Sender<Command>, state: &Mutex<String>, tap: &OverlayTap, program: &ProgramTap, guard: &Mutex<Guard>, peer: IpAddr) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let mut buf = vec![0u8; 16 * 1024];
     let mut n = 0;
@@ -168,6 +217,10 @@ fn handle(mut stream: TcpStream, key: &str, tx: &Sender<Command>, state: &Mutex<
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
     let mut params = parse_query(query);
     if params.get("k").map(|k| k.as_str()) != Some(key) {
+        // an empty request (connection opened then closed) is not a guess
+        if !method.is_empty() {
+            guard.lock().unwrap().record(peer, false, Instant::now());
+        }
         return respond(&mut stream, "403 Forbidden", "text/plain; charset=utf-8", "Sai mã truy cập (k=…). Quét lại mã QR trong app Haidangshow.".as_bytes());
     }
     params.remove("k");
@@ -626,6 +679,28 @@ mod tests {
         assert_eq!(q["value"], "Nguyễn Văn A");
         assert_eq!(q["action"], "set");
         assert_eq!(decode("50%"), "50%");
+    }
+
+    #[test]
+    fn wrong_keys_lock_out_for_a_minute() {
+        let mut g = Guard::default();
+        let (ip, other) = ("10.0.0.5".parse().unwrap(), "10.0.0.6".parse().unwrap());
+        let t = Instant::now();
+        for i in 0..Guard::MAX_MISSES {
+            assert!(!g.blocked(ip, t), "blocked after {i} misses");
+            g.record(ip, false, t + Duration::from_secs(1));
+        }
+        assert!(g.blocked(ip, t + Duration::from_secs(2)));
+        assert!(!g.blocked(other, t + Duration::from_secs(2)), "other devices keep working");
+        assert!(g.blocked(ip, t + Duration::from_secs(60)));
+        assert!(!g.blocked(ip, t + Duration::from_secs(62)), "free again a minute after the last miss");
+        // misses spread over time never lock out
+        let mut g = Guard::default();
+        for i in 0..30u64 {
+            g.record(ip, false, t + Duration::from_secs(i * 7));
+            assert!(!g.blocked(ip, t + Duration::from_secs(i * 7)));
+        }
+        assert_eq!(new_key().len(), 8);
     }
 
     #[test]
