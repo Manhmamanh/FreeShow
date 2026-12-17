@@ -33,6 +33,7 @@ pub mod lut;
 pub mod macos;
 pub mod ndi;
 pub mod window;
+pub mod ograf;
 pub mod output;
 pub mod linking;
 pub mod app;

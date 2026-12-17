@@ -103,14 +103,24 @@ impl WebPage {
         Self::start(url, w, h, true)
     }
 
+    /// graphics template on a transparent background that may load the module scripts next to it
+    /// (`file://` pages are otherwise blocked from importing their own `.mjs` files)
+    pub fn open_template(url: &str, w: u32, h: u32) -> Self {
+        Self::start_with(url, w, h, true, true)
+    }
+
     fn start(url: &str, w: u32, h: u32, transparent: bool) -> Self {
+        Self::start_with(url, w, h, transparent, false)
+    }
+
+    fn start_with(url: &str, w: u32, h: u32, transparent: bool, local_files: bool) -> Self {
         let (source, pusher) = Source::pushed(w, h);
         let shared = Arc::new(Shared { status: Mutex::new(WebStatus::Starting), title: Mutex::new(String::new()), stop: AtomicBool::new(false) });
         let (tx, rx) = mpsc::unbounded_channel();
         let s = shared.clone();
         let url = normalize_url(url);
         runtime().spawn(async move {
-            if let Err(e) = run(url, w, h, transparent, s.clone(), pusher, rx).await {
+            if let Err(e) = run(url, w, h, transparent, local_files, s.clone(), pusher, rx).await {
                 log::warn!("web: {e}");
                 *s.status.lock().unwrap() = WebStatus::Error(e);
             }
@@ -165,7 +175,7 @@ impl Drop for Browser {
     }
 }
 
-fn launch(w: u32, h: u32) -> Result<(Browser, String), String> {
+fn launch(w: u32, h: u32, local_files: bool) -> Result<(Browser, String), String> {
     let exe = find_browser().ok_or("Cần cài Google Chrome hoặc Microsoft Edge để mở website")?;
     static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let profile = std::env::temp_dir().join(format!("haidangshow-web-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
@@ -185,6 +195,9 @@ fn launch(w: u32, h: u32) -> Result<(Browser, String), String> {
         "--autoplay-policy=no-user-gesture-required",
         "--force-device-scale-factor=1",
     ]);
+    if local_files {
+        cmd.arg("--allow-file-access-from-files");
+    }
     cmd.arg(format!("--window-size={w},{h}"));
     cmd.arg(format!("--user-data-dir={}", profile.display()));
     #[cfg(unix)]
@@ -231,8 +244,8 @@ impl Cdp {
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn run(url: String, w: u32, h: u32, transparent: bool, shared: Arc<Shared>, pusher: FramePusher, mut cmds: mpsc::UnboundedReceiver<Cmd>) -> Result<(), String> {
-    let (browser, ws_url) = tokio::task::spawn_blocking(move || launch(w, h)).await.map_err(|e| e.to_string())??;
+async fn run(url: String, w: u32, h: u32, transparent: bool, local_files: bool, shared: Arc<Shared>, pusher: FramePusher, mut cmds: mpsc::UnboundedReceiver<Cmd>) -> Result<(), String> {
+    let (browser, ws_url) = tokio::task::spawn_blocking(move || launch(w, h, local_files)).await.map_err(|e| e.to_string())??;
     let _browser = browser;
     let ws = connect_ws(&ws_url).await?;
     let (tx, mut rx) = ws.split();

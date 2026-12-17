@@ -186,6 +186,28 @@ impl App {
     pub(super) fn show_remote(&mut self, c: &Command) -> bool {
         let op = c.get("op");
         match c.action.as_str() {
+            // template&op=next|reload|action&id=ID  (HTML / OGraf lower third)
+            "template" => {
+                match op.unwrap_or("next") {
+                    "next" => {
+                        if let Some(p) = &self.live.titles.template {
+                            p.next();
+                        }
+                    }
+                    "reload" => {
+                        if let Some(p) = self.live.titles.template.as_mut() {
+                            p.reload();
+                        }
+                        self.live.titles.info = None;
+                    }
+                    "action" => {
+                        if let (Some(p), Some(id)) = (&self.live.titles.template, c.get("id")) {
+                            p.custom_action(id);
+                        }
+                    }
+                    _ => return false,
+                }
+            }
             "comment" => match op.unwrap_or("add") {
                 "add" => {
                     let text = c.get("text").unwrap_or("").trim().to_string();

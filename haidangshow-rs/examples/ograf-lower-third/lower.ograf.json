@@ -1,0 +1,17 @@
+{
+  "$schema": "https://ograf.ebu.io/v1/specification/json-schemas/graphics/schema.json",
+  "id": "haidang-lower",
+  "version": "1.0.0",
+  "name": "Lower third F88",
+  "description": "Lower third mẫu OGraf (2 bước)",
+  "main": "lower.mjs",
+  "stepCount": 2,
+  "customActions": [{ "id": "flash", "name": "Nháy viền", "schema": null }],
+  "schema": { "type": "object", "properties": {
+    "name": { "type": "string", "title": "Họ tên", "default": "Nguyễn Văn A" },
+    "role": { "type": "string", "title": "Chức danh", "default": "Khách mời" },
+    "extra": { "type": "string", "title": "Dòng bước 2", "default": "Bước 2: thông tin thêm" }
+  } },
+  "supportsRealTime": true,
+  "supportsNonRealTime": false
+}

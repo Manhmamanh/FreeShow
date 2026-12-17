@@ -18,7 +18,7 @@ pub const HTML_ID: u32 = u32::MAX - 3;
 
 /// file kinds offered in the pickers
 pub const VIDEO_EXT: [&str; 6] = ["mov", "webm", "mkv", "mp4", "avi", "gif"];
-pub const HTML_EXT: [&str; 2] = ["html", "htm"];
+pub const HTML_EXT: [&str; 3] = ["html", "htm", "json"];
 
 /// the static FFmpeg decodes VP9 alpha only through libvpx
 fn has_libvpx() -> bool {
@@ -136,6 +136,9 @@ pub struct TemplateInfo {
 
 /// read the SPX definition (`window.SPXGCTemplateDefinition = {...}`) of a template, if any
 pub fn template_info(path: &str) -> TemplateInfo {
+    if crate::ograf::is_ograf(path) {
+        return crate::ograf::read(path).map(|m| m.info()).unwrap_or_default();
+    }
     let Ok(html) = std::fs::read_to_string(path) else { return TemplateInfo::default() };
     parse_template_info(&html)
 }
@@ -251,6 +254,10 @@ pub struct Template {
     playing: bool,
     /// stop() was called: keep the layer until the out animation is over
     stopping: Option<Instant>,
+    /// the manifest, when the file is an OGraf graphic
+    pub ograf: Option<crate::ograf::Manifest>,
+    /// why the graphic could not be opened
+    pub error: Option<String>,
 }
 
 /// how long a template gets for its out animation
@@ -258,7 +265,20 @@ const STOP_SECS: f64 = 1.5;
 
 impl Template {
     pub fn open(path: &str, w: u32, h: u32) -> Self {
-        Self { page: WebPage::open_transparent(&file_url(path), w, h), key: (path.to_string(), w, h), sent: String::new(), playing: false, stopping: None }
+        let key = (path.to_string(), w, h);
+        if crate::ograf::is_ograf(path) {
+            return match crate::ograf::write_host(path, w, h) {
+                Ok((host, m)) => Self { page: WebPage::open_template(&file_url(&host.to_string_lossy()), w, h), key, sent: String::new(), playing: false, stopping: None, ograf: Some(m), error: None },
+                Err(e) => Self { page: WebPage::open_transparent("about:blank", w, h), key, sent: String::new(), playing: false, stopping: None, ograf: None, error: Some(e) },
+            };
+        }
+        Self { page: WebPage::open_transparent(&file_url(path), w, h), key, sent: String::new(), playing: false, stopping: None, ograf: None, error: None }
+    }
+
+    /// run an OGraf custom action
+    pub fn custom_action(&self, id: &str) {
+        let id = serde_json::Value::from(id).to_string();
+        self.page.eval(&format!("window.ografAction&&window.ografAction({id})"));
     }
 
     /// follow the lower third: play when it is switched on, update when the text changes, stop when off
@@ -287,6 +307,14 @@ impl Template {
 
     /// load the file again (after editing it)
     pub fn reload(&mut self) {
+        if let Some(m) = &self.ograf {
+            // the manifest may have changed too: write the host page again
+            if let Ok((_, nm)) = crate::ograf::write_host(&self.key.0, self.key.1, self.key.2) {
+                if nm != *m {
+                    self.ograf = Some(nm);
+                }
+            }
+        }
         self.playing = false;
         self.stopping = None;
         self.sent.clear();

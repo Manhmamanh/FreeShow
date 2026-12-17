@@ -18,9 +18,9 @@ const THUMB_H: u32 = 432;
 pub(super) struct Titles {
     clip: Option<Clip>,
     clip_error: Option<String>,
-    template: Option<Template>,
+    pub(super) template: Option<Template>,
     /// the template file's own description of its fields (path it was read from)
-    info: Option<(String, TemplateInfo)>,
+    pub(super) info: Option<(String, TemplateInfo)>,
     thumbs: Vec<(TitleDesign, Option<egui::TextureHandle>)>,
     /// the lower third the thumbnails show, and when they were drawn
     thumbs_of: Option<LowerThird>,
@@ -31,6 +31,7 @@ pub(super) struct Titles {
 enum Act {
     Next,
     Reload,
+    Custom(String),
 }
 
 /// the lower third as the thumbnails show it (on, design-independent)
@@ -166,7 +167,7 @@ impl App {
         let mut on = l.enabled;
         let status = match l.design {
             TitleDesign::Video => t.clip_error.clone().or_else(|| t.clip.as_ref().and_then(|c| c.note())),
-            TitleDesign::Html => t.template.as_ref().map(|p| p.page.status().label()).filter(|s| !s.is_empty()),
+            TitleDesign::Html => t.template.as_ref().and_then(|p| p.error.clone().or_else(|| Some(p.page.status().label()))).filter(|s| !s.is_empty()),
             _ => None,
         };
         let mut look = std::mem::take(&mut l.style);
@@ -219,21 +220,31 @@ impl App {
                     hint(ui, "Lower-third dạng video có nền trong suốt (Envato, Motion Array…): chọn bản ProRes 4444 (.mov) hoặc WebM VP9 alpha. Video mp4 H.264 KHÔNG có nền trong suốt.");
                 }
                 TitleDesign::Html => {
-                    pick_row(ui, "File .html của template", &mut l.media, "Template HTML", &titlemedia::HTML_EXT);
+                    pick_row(ui, "File .html (CasparCG/SPX) hoặc .ograf.json", &mut l.media, "Template HTML / OGraf", &titlemedia::HTML_EXT);
+                    let ograf = t.template.as_ref().and_then(|p| p.ograf.as_ref()).filter(|_| crate::ograf::is_ograf(l.media.trim()));
                     if let Some((path, info)) = &t.info {
                         if *path == l.media.trim() {
                             template_fields(ui, info, l);
                         }
                     }
-                    ui.horizontal(|ui| {
-                        if ui.button("⏵ Bước tiếp (next)").on_hover_text("Template nhiều bước: chuyển sang bước sau").clicked() {
+                    ui.horizontal_wrapped(|ui| {
+                        if ograf.is_none_or(|m| m.has_steps()) && ui.button("⏵ Bước tiếp (next)").on_hover_text("Template nhiều bước: chuyển sang bước sau").clicked() {
                             act = Some(Act::Next);
                         }
                         if ui.button("↺ Tải lại file").on_hover_text("Sau khi sửa file template").clicked() {
                             act = Some(Act::Reload);
                         }
+                        for a in ograf.map(|m| m.actions.as_slice()).unwrap_or_default() {
+                            if ui.button(format!("▶ {}", a.name)).on_hover_text("Hành động riêng của graphic (customAction)").clicked() {
+                                act = Some(Act::Custom(a.id.clone()));
+                            }
+                        }
                     });
-                    hint(ui, "Template HTML chuẩn CasparCG / SPX (giữ nguyên thư mục của template). Bật = play(), đổi chữ = update(), tắt = stop(). Tên → f0, chức danh → f1.");
+                    if ograf.is_some() {
+                        hint(ui, "Graphic OGraf (chuẩn EBU): giữ nguyên thư mục chứa file .ograf.json và file .mjs. Bật = playAction, đổi chữ = updateAction, tắt = stopAction. Ô tên/chức danh điền vào 2 trường chữ đầu tiên của graphic.");
+                    } else {
+                        hint(ui, "Template HTML chuẩn CasparCG / SPX (giữ nguyên thư mục của template), hoặc graphic OGraf (.ograf.json). Bật = play(), đổi chữ = update(), tắt = stop(). Tên → f0, chức danh → f1.");
+                    }
                 }
                 _ => {}
             }
@@ -277,6 +288,11 @@ impl App {
                     p.reload();
                 }
                 self.live.titles.info = None;
+            }
+            Some(Act::Custom(id)) => {
+                if let Some(p) = &self.live.titles.template {
+                    p.custom_action(&id);
+                }
             }
             None => {}
         }
