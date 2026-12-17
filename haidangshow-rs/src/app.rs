@@ -29,6 +29,7 @@ mod presenter;
 mod scene;
 mod status;
 mod tiles;
+mod vcam;
 mod titles;
 use live::Live;
 use std::collections::{HashMap, HashSet};
@@ -178,6 +179,8 @@ pub struct App {
     /// processing window of this input open
     audio_fx_open: Option<u32>,
     buses_open: bool,
+    /// virtual camera guide
+    vcam_open: bool,
     bus_levels: [f32; crate::audio::BUSES],
     /// sound cards (for the buses)
     out_devices: Vec<String>,
@@ -296,6 +299,7 @@ impl App {
             mics: vec![],
             audio_fx_open: None,
             buses_open: false,
+            vcam_open: false,
             bus_levels: [0.0; crate::audio::BUSES],
             out_devices: vec![],
             dock: Dock::None,
@@ -1146,6 +1150,10 @@ impl App {
                 };
                 if icons::pill(ui, Some(icons::Icon::Screen), &out_label, icons::Pill::status(self.projector.then_some(ACCENT))).on_hover_text("Bật/tắt xuất Program ra màn hình chiếu.\nChọn màn hình ở Cài đặt → Xuất hình (F = toàn màn hình, Esc = thoát)").clicked() {
                     self.projector = !self.projector;
+                }
+                let vcam = self.vcam_on();
+                if icons::pill(ui, Some(icons::Icon::Person), "Camera ảo", icons::Pill::status(vcam.then_some(PVW))).on_hover_text("Dùng Program làm webcam cho Zoom, Teams, Meet (qua NDI + BlackHole)").clicked() {
+                    self.vcam_open = !self.vcam_open;
                 }
                 if icons::pill(ui, Some(icons::Icon::Iso), "MultiView", icons::Pill::status(self.multiview.then_some(ACCENT))).on_hover_text("Cửa sổ MultiView: Preview, Program và mọi nguồn với viền tally đỏ/xanh.\nKéo sang màn hình thứ hai, F = toàn màn hình. Bấm 1 lần = Preview, bấm đúp = CUT").clicked() {
                     self.multiview = !self.multiview;
@@ -2639,6 +2647,7 @@ impl eframe::App for App {
         self.multiview_window(ctx);
         self.audio_fx_window(ctx);
         self.buses_window(ctx);
+        self.vcam_window(ctx);
         self.identify_displays(ctx);
         self.dropped_files(ctx);
         self.update_status();

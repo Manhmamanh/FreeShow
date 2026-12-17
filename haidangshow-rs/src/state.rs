@@ -394,6 +394,8 @@ pub struct Settings {
     /// send the program as an NDI source
     pub ndi_output: bool,
     pub ndi_name: String,
+    /// bus that carries the sound of the virtual camera (0 = A)
+    pub vcam_bus: u8,
     /// interface zoom (1.0 = 100 %)
     pub ui_scale: f32,
     /// width of a source tile in points
@@ -428,6 +430,7 @@ impl Default for Settings {
             live_thumbnails: true,
             output_display: None,
             ndi_output: false,
+            vcam_bus: 2,
             ndi_name: "Haidangshow Program".into(),
             ui_scale: 1.0,
             tile_width: 210.0,
