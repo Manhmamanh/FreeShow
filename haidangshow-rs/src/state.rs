@@ -30,6 +30,8 @@ pub enum InputKind {
     Ndi,
     /// network stream (SRT, RTSP, RTMP, HLS…); `source` is the address
     Stream,
+    /// instant replay player (slow motion of the last seconds of a camera)
+    Replay,
 }
 
 impl InputKind {
@@ -51,6 +53,7 @@ impl InputKind {
             InputKind::Window => "Cửa sổ",
             InputKind::Ndi => "NDI",
             InputKind::Stream => "Luồng mạng",
+            InputKind::Replay => "Replay",
         }
     }
 }
@@ -144,6 +147,29 @@ pub struct Input {
 
 fn master_route() -> u8 {
     crate::audio::ROUTE_MASTER
+}
+
+/// instant replay settings
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ReplaySettings {
+    /// inputs kept in the replay memory
+    pub inputs: Vec<u32>,
+    /// seconds kept per camera
+    pub keep_secs: f32,
+    /// seconds before / after a mark that are played
+    pub before: f32,
+    pub after: f32,
+    /// 0.25 … 1.0
+    pub speed: f32,
+    /// put the replay on air and come back to the camera when it ends
+    pub auto_cut: bool,
+}
+
+impl Default for ReplaySettings {
+    fn default() -> Self {
+        Self { inputs: vec![], keep_secs: 20.0, before: 6.0, after: 2.0, speed: 0.5, auto_cut: true }
+    }
 }
 
 /// an extra audio mix (bus A–G): its own volume and sound card
@@ -396,6 +422,8 @@ pub struct Settings {
     pub ndi_name: String,
     /// bus that carries the sound of the virtual camera (0 = A)
     pub vcam_bus: u8,
+    /// instant replay: cameras kept, seconds, speed…
+    pub replay: ReplaySettings,
     /// interface zoom (1.0 = 100 %)
     pub ui_scale: f32,
     /// width of a source tile in points
@@ -431,6 +459,7 @@ impl Default for Settings {
             output_display: None,
             ndi_output: false,
             vcam_bus: 2,
+            replay: ReplaySettings::default(),
             ndi_name: "Haidangshow Program".into(),
             ui_scale: 1.0,
             tile_width: 210.0,

@@ -2,6 +2,7 @@
 
 pub mod audio;
 pub mod dsp;
+pub mod replay;
 pub mod ffmpeg;
 pub mod recorder;
 pub mod stream;

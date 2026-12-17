@@ -21,7 +21,7 @@ impl Group {
         match kind {
             InputKind::Camera | InputKind::Screen | InputKind::Window | InputKind::Ndi | InputKind::Stream => Group::Camera,
             InputKind::Document | InputKind::Web => Group::Present,
-            InputKind::Video | InputKind::Image | InputKind::TestPattern => Group::Media,
+            InputKind::Video | InputKind::Image | InputKind::TestPattern | InputKind::Replay => Group::Media,
             InputKind::Guest => Group::Guest,
             InputKind::Microphone | InputKind::AudioFile => Group::Sound,
         }

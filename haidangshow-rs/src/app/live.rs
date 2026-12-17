@@ -636,6 +636,7 @@ impl App {
                 }
                 o.lower.enabled = c.get("on") != Some("0");
             }
+            "replay" => self.replay_remote(&c),
             // data&target=lower|ticker&op=next|prev|reload|row&n=3
             "data" => {
                 let lower = c.get("target") != Some("ticker");

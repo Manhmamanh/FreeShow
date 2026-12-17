@@ -26,6 +26,7 @@ mod live;
 mod mixer;
 mod multiview;
 mod presenter;
+mod replay;
 mod scene;
 mod status;
 mod tiles;
@@ -93,6 +94,7 @@ enum Dock {
     Overlay,
     Live,
     Remote,
+    Replay,
 }
 
 /// a running input: its processes/captures
@@ -181,6 +183,8 @@ pub struct App {
     buses_open: bool,
     /// virtual camera guide
     vcam_open: bool,
+    /// instant replay: recorders, marks, player
+    replay: replay::Replay,
     bus_levels: [f32; crate::audio::BUSES],
     /// sound cards (for the buses)
     out_devices: Vec<String>,
@@ -300,6 +304,7 @@ impl App {
             audio_fx_open: None,
             buses_open: false,
             vcam_open: false,
+            replay: Default::default(),
             bus_levels: [0.0; crate::audio::BUSES],
             out_devices: vec![],
             dock: Dock::None,
@@ -487,6 +492,15 @@ impl App {
                         let cap = WindowCapture::start(&input.source, pw, ph, fps);
                         run.picture = Some(cap.source.clone());
                         run.window = Some(cap);
+                        Ok(())
+                    }
+                    InputKind::Replay => {
+                        let (source, pusher) = Source::pushed(1280, 720);
+                        let mut black = vec![16u8; crate::source::i420_size(1280, 720)];
+                        black[1280 * 720..].fill(128);
+                        pusher.push(black);
+                        self.replay.pusher = Some(pusher);
+                        run.picture = Some(Arc::new(source));
                         Ok(())
                     }
                     InputKind::Stream => Source::stream(&input.source, w.min(1920), h.min(1920), fps, self.engine.channel(input.id)).map(|s| run.picture = Some(Arc::new(s))),
@@ -1057,6 +1071,17 @@ impl App {
         }
         if ftb {
             self.fade_to_black();
+        }
+        // instant replay: M marks, R plays the last mark
+        if self.replay_input().is_some() && !self.live.tools_open {
+            let (m, r) = ctx.input(|i| (i.key_pressed(egui::Key::M) && !i.modifiers.command, i.key_pressed(egui::Key::R) && !i.modifiers.command));
+            if m {
+                self.replay_mark();
+                self.toast("Replay: đã đánh dấu");
+            }
+            if r {
+                self.replay_remote(&crate::remote::Command { action: "replay".into(), params: [("op".to_string(), "play".to_string())].into_iter().collect() });
+            }
         }
     }
 
@@ -2001,6 +2026,7 @@ impl App {
                 });
             }
             Dock::Overlay => self.overlay_dock(ui),
+            Dock::Replay => self.replay_dock(ui),
             Dock::Settings => {
                 let s = &mut self.state.settings;
                 ui.horizontal(|ui| {
@@ -2427,6 +2453,7 @@ impl App {
                 (Dock::Overlay, icons::Icon::Layers, "Lớp phủ", "Logo, giờ, lịch âm, thời tiết, tỷ số, tên khách, chữ chạy, đồng hồ"),
                 (Dock::Live, icons::Icon::Live, "Livestream", "Phát lên YouTube, Facebook, TikTok, RTMP và gửi vào OBS"),
                 (Dock::Record, icons::Icon::Record, "Ghi hình", "Thư mục lưu, bitrate"),
+                (Dock::Replay, icons::Icon::Timer, "Replay", "Phát lại chậm: đánh dấu pha bóng, phát lại 25–100 %, đổi góc máy"),
                 (Dock::Pip, icons::Icon::Pip, "PiP / Bố cục", "Chia đôi diễn giả | slide, cột khách, lưới khách; hình trong hình"),
                 (Dock::Fx, icons::Icon::Fx, "FX / Key", "Tách nền xanh, chỉnh màu, LUT"),
                 (Dock::Remote, icons::Icon::Remote, "Điều khiển từ xa", "Điện thoại, iPad, Stream Deck, Companion, lớp phủ OBS — mã QR và link"),
@@ -2557,6 +2584,7 @@ impl eframe::App for App {
         }
         self.sync_inputs();
         self.sync_ndi_output();
+        self.sync_replay();
         self.update_transition();
         self.keyboard(ctx);
         self.tool_keys(ctx);
