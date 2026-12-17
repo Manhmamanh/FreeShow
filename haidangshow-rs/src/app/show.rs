@@ -320,7 +320,7 @@ impl App {
                 (ShowTab::Poll, "Bình chọn", d.show.poll.is_some()),
                 (ShowTab::Draw, "Bốc thăm", d.show.draw.is_some()),
                 (ShowTab::Countdown, "Màn hình chờ", d.show.countdown.is_some()),
-                (ShowTab::Slate, "Slate khẩn cấp", d.show.slate.is_some()),
+                (ShowTab::Slate, "An toàn sóng", d.show.slate.is_some()),
                 (ShowTab::Macros, "Macro & hẹn giờ", false),
             ];
             for (tab, label, on_air) in tabs {
@@ -677,6 +677,7 @@ impl App {
                     ui.label(RichText::new("Phím tắt: Cmd+Shift+S (Windows/Linux: Ctrl+Shift+S) bật / tắt. Âm thanh vẫn chạy — kéo Master xuống nếu cần tắt tiếng.").small().color(MUTED));
                 });
             });
+            ui.vertical(|ui| self.safety_panel(ui));
         });
     }
 }

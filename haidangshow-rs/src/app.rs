@@ -35,6 +35,7 @@ mod vcam;
 mod titles;
 mod show;
 mod macros;
+mod safety;
 mod vertical;
 use live::Live;
 use std::collections::{HashMap, HashSet};
@@ -226,6 +227,7 @@ pub struct App {
     /// 9:16 copy recorded / streamed beside the program
     vertical: vertical::VerticalOut,
     macros: macros::Macros,
+    safety: safety::Safety,
     ndi_out_key: String,
     ndi_out_error: Option<(String, Instant)>,
     displays: Vec<Display>,
@@ -352,6 +354,7 @@ impl App {
             return_error: None,
             vertical: Default::default(),
             macros: Default::default(),
+            safety: Default::default(),
             ndi_out_key: String::new(),
             ndi_out_error: None,
             displays: output::displays(),
@@ -1271,6 +1274,7 @@ impl App {
                 if icons::pill(ui, Some(icons::Icon::Record), &rec_text, icons::Pill::status(rec_on.then_some(PGM))).on_hover_text("Ghi Program + tiếng tổng").clicked() {
                     self.toggle_rec();
                 }
+                self.slate_button(ui);
                 level_bar(ui, self.master_level, 90.0);
                 let out_label = match self.output_display() {
                     Some(d) => format!("Xuất: MH {}", d.number),
@@ -1963,6 +1967,7 @@ impl App {
                 }
             }
             self.ptz_shot_menu(ui, id, input.ptz_shot);
+            self.backup_menu(ui, id);
             ui.menu_button("🔲  Hình trong hình (PiP)", |ui| {
                 for slot in 0..PIP_SLOTS {
                     let on = self.state.pips[slot].as_ref().is_some_and(|p| p.input_id == id && p.enabled);
@@ -2725,6 +2730,7 @@ impl eframe::App for App {
             ctx.set_zoom_factor(self.state.settings.ui_scale.clamp(0.7, 1.6));
         }
         self.sync_inputs();
+        self.sync_safety();
         self.sync_ndi_output();
         self.sync_guest_returns();
         self.sync_vertical();
@@ -2818,6 +2824,7 @@ impl eframe::App for App {
         self.add_window(ctx);
         self.help_window(ctx);
         self.projector_window(ctx);
+        self.checklist_window(ctx);
         self.multiview_window(ctx);
         self.audio_fx_window(ctx);
         self.buses_window(ctx);

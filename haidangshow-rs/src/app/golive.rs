@@ -161,6 +161,8 @@ impl App {
             let ready = { stream::outputs(&self.state.settings.stream) };
             if self.golive.want || ready.0.is_empty() || !ready.1.is_empty() {
                 self.dock = Dock::Live;
+            } else if self.state.settings.safety.checklist {
+                self.open_checklist();
             } else {
                 self.go_live();
             }

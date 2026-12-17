@@ -155,6 +155,9 @@ pub struct Input {
     /// remote guest: send them the program picture and a mix-minus (their link views it)
     #[serde(default = "yes")]
     pub guest_return: bool,
+    /// taken automatically when this source is on air and its picture stops
+    #[serde(default)]
+    pub backup: Option<u32>,
 }
 
 fn yes() -> bool {
@@ -252,6 +255,7 @@ impl Input {
             audio_delay_ms: 0,
             cue: false,
             guest_return: true,
+            backup: None,
         }
     }
     /// the crop, when it is not the whole picture (kept valid: at least 2 % each way)
@@ -488,6 +492,38 @@ pub struct Settings {
     /// 9:16 copy recorded / streamed beside the program
     #[serde(default)]
     pub vertical: crate::vertical::VerticalSettings,
+    /// backup source when the picture on air stops, checklist before going live
+    #[serde(default)]
+    pub safety: SafetySettings,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SafetySettings {
+    pub failover: bool,
+    /// seconds without a new frame before the backup is taken
+    pub failover_secs: f32,
+    /// backup for sources without their own
+    pub fallback: Option<u32>,
+    /// no backup available: cover the program with the slate
+    pub slate_if_none: bool,
+    /// ask the checklist when LIVE is pressed
+    pub checklist: bool,
+    /// things to tick by hand before going live
+    pub items: Vec<String>,
+}
+
+impl Default for SafetySettings {
+    fn default() -> Self {
+        Self {
+            failover: false,
+            failover_secs: 3.0,
+            fallback: None,
+            slate_if_none: true,
+            checklist: true,
+            items: vec!["Đã nói thử micro MC và khách mời".into(), "Đã kiểm tra tiêu đề, mô tả, ảnh bìa buổi live".into()],
+        }
+    }
 }
 
 impl Default for Settings {
@@ -523,6 +559,7 @@ impl Default for Settings {
             recent_presets: vec![],
             ssn_session: String::new(),
             vertical: Default::default(),
+            safety: Default::default(),
         }
     }
 }
@@ -725,6 +762,15 @@ impl MixerState {
             if slot.as_ref().is_some_and(|p| p.input_id == id) {
                 *slot = None;
             }
+        }
+        // nobody falls back to a source that is gone
+        for i in &mut self.inputs {
+            if i.backup == Some(id) {
+                i.backup = None;
+            }
+        }
+        if self.settings.safety.fallback == Some(id) {
+            self.settings.safety.fallback = None;
         }
     }
 
