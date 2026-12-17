@@ -201,6 +201,8 @@ pub struct App {
     /// stinger video playing: clip, start, length (s)
     stinger: Option<(crate::titlemedia::Clip, f64, f32)>,
     stinger_len: Option<(String, f32)>,
+    /// preset file opened / saved last
+    preset_path: Option<PathBuf>,
 }
 
 /// compositor id of the stinger video
@@ -289,6 +291,7 @@ impl App {
             live: Live::default(),
             stinger: None,
             stinger_len: None,
+            preset_path: None,
         };
         app.refresh_devices();
         if ffmpeg::ffmpeg_path().is_none() {
@@ -1062,6 +1065,7 @@ impl App {
             if ui.button("👤 Khách mời").on_hover_text("Mời khách bằng link / mã QR").clicked() {
                 self.open_add(AddTab::Guest);
             }
+            self.preset_menu(ui);
             if ui.button("?").on_hover_text("Phím tắt & hướng dẫn nhanh (F1)").clicked() {
                 self.help_open = !self.help_open;
             }
@@ -1924,6 +1928,99 @@ impl App {
                 ui.label(RichText::new(format!("GPU: {:.1} ms/khung · {:.0} lần tải ảnh/giây · âm thanh ra loa: {}", st.frame_ms, st.uploads_per_sec, if self.engine.has_output() { "có" } else { "không" })).small().color(MUTED));
             }
         }
+    }
+
+    // ------------------------------------------------------------- presets
+
+    /// folder for presets when no file dialog is available
+    fn preset_folder() -> PathBuf {
+        directories::UserDirs::new().and_then(|d| d.document_dir().map(|p| p.join("Haidangshow").join("Preset"))).unwrap_or_else(|| std::env::temp_dir().join("Haidangshow-Preset"))
+    }
+
+    fn preset_menu(&mut self, ui: &mut egui::Ui) {
+        let current = self.preset_path.as_ref().and_then(|p| p.file_stem()).map(|n| n.to_string_lossy().to_string());
+        let label = match &current {
+            Some(n) => format!("📁 {}", truncate(n, 18)),
+            None => "📁 Preset".into(),
+        };
+        ui.menu_button(label, |ui| {
+            ui.set_min_width(260.0);
+            ui.label(RichText::new("Toàn bộ thiết lập chương trình trong 1 file .hds: nguồn, đồ hoạ, bố cục, PiP, âm thanh, khung hình").small().color(MUTED));
+            ui.separator();
+            if let Some(p) = self.preset_path.clone() {
+                if ui.button(format!("💾  Lưu ({})", current.clone().unwrap_or_default())).clicked() {
+                    self.save_preset(p);
+                    ui.close_menu();
+                }
+            }
+            if ui.button("💾  Lưu thành preset mới…").clicked() {
+                ui.close_menu();
+                let name = recorder::timestamped_name("Preset").replace("Haidangshow_", "").replace(".mp4", ".hds");
+                #[cfg(target_os = "macos")]
+                let path = rfd::FileDialog::new().add_filter("Preset Haidangshow", &["hds"]).set_file_name(&name).set_directory(Self::preset_folder()).save_file();
+                #[cfg(not(target_os = "macos"))]
+                let path = Some(Self::preset_folder().join(&name));
+                if let Some(p) = path {
+                    let p = if p.extension().is_none() { p.with_extension("hds") } else { p };
+                    self.save_preset(p);
+                }
+            }
+            if ui.button("📂  Mở preset…").clicked() {
+                ui.close_menu();
+                #[cfg(target_os = "macos")]
+                let path = rfd::FileDialog::new().add_filter("Preset Haidangshow", &["hds", "json"]).set_directory(Self::preset_folder()).pick_file();
+                #[cfg(not(target_os = "macos"))]
+                let path = std::fs::read_dir(Self::preset_folder()).ok().and_then(|d| d.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "hds")).max());
+                if let Some(p) = path {
+                    self.open_preset(p);
+                }
+            }
+            if !self.state.settings.recent_presets.is_empty() {
+                ui.separator();
+                ui.label(RichText::new("GẦN ĐÂY").small().color(MUTED));
+                for p in self.state.settings.recent_presets.clone() {
+                    let path = PathBuf::from(&p);
+                    let name = path.file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or(p.clone());
+                    let exists = path.is_file();
+                    let r = ui.add_enabled(exists, egui::Button::new(format!("   {}", truncate(&name, 34)))).on_hover_text(&p).on_disabled_hover_text("File đã bị xoá / đổi chỗ");
+                    if r.clicked() {
+                        self.open_preset(path);
+                        ui.close_menu();
+                    }
+                }
+            }
+        });
+    }
+
+    fn save_preset(&mut self, path: PathBuf) {
+        let preset = self.state.to_preset();
+        let result = path.parent().map(std::fs::create_dir_all).unwrap_or(Ok(())).and_then(|_| serde_json::to_vec_pretty(&preset).map_err(std::io::Error::other)).and_then(|bytes| std::fs::write(&path, bytes));
+        match result {
+            Ok(()) => {
+                self.state.remember_preset(&path.to_string_lossy());
+                self.toast(format!("Đã lưu preset: {}", path.display()));
+                self.preset_path = Some(path);
+            }
+            Err(e) => self.toast(format!("Không lưu được preset: {e}")),
+        }
+    }
+
+    fn open_preset(&mut self, path: PathBuf) {
+        if self.recording.is_some() || self.golive.wanted() {
+            self.toast("Đang ghi / LIVE: dừng trước khi mở preset khác");
+            return;
+        }
+        let Some(preset) = MixerState::load(&path) else {
+            self.toast(format!("Không đọc được preset {}", path.display()));
+            return;
+        };
+        self.stop_stinger();
+        self.transition = None;
+        self.playing.clear();
+        self.state.apply_preset(preset);
+        self.state.remember_preset(&path.to_string_lossy());
+        self.toast(format!("Đã mở preset: {}", path.file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()));
+        self.preset_path = Some(path);
     }
 
     /// the display chosen for the projector output, if connected

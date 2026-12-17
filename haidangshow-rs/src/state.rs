@@ -367,6 +367,8 @@ pub struct Settings {
     pub ui_fps: u32,
     /// Fit + Blur for every input
     pub fit_blur_all: bool,
+    /// preset files opened or saved lately, newest first (at most 10)
+    pub recent_presets: Vec<String>,
 }
 
 impl Default for Settings {
@@ -391,6 +393,7 @@ impl Default for Settings {
             presenter_bar: true,
             ui_fps: 30,
             fit_blur_all: false,
+            recent_presets: vec![],
         }
     }
 }
@@ -499,6 +502,53 @@ impl MixerState {
 
     pub fn active_pip_inputs(&self) -> Vec<u32> {
         self.pips.iter().flatten().filter(|p| p.enabled).map(|p| p.input_id).collect()
+    }
+
+    /// the production as a preset file: no stream keys, no remote key, no list of recent files
+    pub fn to_preset(&self) -> Self {
+        let mut p = self.clone();
+        for t in &mut p.settings.stream.targets {
+            t.key.clear();
+        }
+        p.settings.remote_key.clear();
+        p.settings.recent_presets.clear();
+        p
+    }
+
+    /// open a preset: its sources, graphics, layouts, audio and output size; this machine keeps
+    /// its stream keys, remote control, folders, screens and interface settings
+    pub fn apply_preset(&mut self, mut preset: Self) {
+        let mine = &self.settings;
+        let s = &mut preset.settings;
+        for t in &mut s.stream.targets {
+            if let Some(old) = mine.stream.targets.iter().find(|o| o.platform == t.platform && o.server == t.server && !o.key.is_empty()) {
+                t.key = old.key.clone();
+            }
+        }
+        s.remote_enabled = mine.remote_enabled;
+        s.remote_port = mine.remote_port;
+        s.remote_key = mine.remote_key.clone();
+        s.record_folder = mine.record_folder.clone();
+        s.output_display = mine.output_display;
+        s.ui_scale = mine.ui_scale;
+        s.ui_fps = mine.ui_fps;
+        s.tile_width = mine.tile_width;
+        s.tiles_one_row = mine.tiles_one_row;
+        s.live_thumbnails = mine.live_thumbnails;
+        s.recent_presets = mine.recent_presets.clone();
+        for input in &mut preset.inputs {
+            input.name = crate::files::nfc(&input.name);
+        }
+        preset.next_id = preset.next_id.max(preset.inputs.iter().map(|i| i.id + 1).max().unwrap_or(1));
+        *self = preset;
+    }
+
+    /// put a preset file first in the recent list
+    pub fn remember_preset(&mut self, path: &str) {
+        let list = &mut self.settings.recent_presets;
+        list.retain(|p| p != path);
+        list.insert(0, path.to_string());
+        list.truncate(10);
     }
 
     pub fn load(path: &std::path::Path) -> Option<Self> {
@@ -622,6 +672,37 @@ mod tests {
         s.remove_input(a);
         assert!(s.pips[0].is_none());
         assert_eq!(s.program, None);
+    }
+
+    #[test]
+    fn presets_carry_the_production_but_not_the_keys() {
+        let mut here = MixerState::default();
+        here.settings.stream.targets[0].key = "SECRET".into();
+        here.settings.remote_key = "abc".into();
+        here.settings.record_folder = Some("/rec".into());
+        here.add_input("Cam", InputKind::Camera, "0");
+        let preset = here.to_preset();
+        assert!(preset.settings.stream.targets.iter().all(|t| t.key.is_empty()));
+        assert!(preset.settings.remote_key.is_empty());
+
+        // another event: other sources, 9:16; this machine's keys and folders stay
+        let mut event = MixerState::default();
+        event.add_input("Slide", InputKind::Document, "a.pptx");
+        event.settings.width = 1080;
+        event.settings.height = 1920;
+        here.apply_preset(event);
+        assert_eq!(here.inputs.len(), 1);
+        assert_eq!(here.inputs[0].kind, InputKind::Document);
+        assert_eq!((here.settings.width, here.settings.height), (1080, 1920));
+        assert_eq!(here.settings.stream.targets[0].key, "SECRET");
+        assert_eq!(here.settings.remote_key, "abc");
+        assert_eq!(here.settings.record_folder.as_deref(), Some("/rec"));
+        for i in 0..12 {
+            here.remember_preset(&format!("/p/{i}.hds"));
+        }
+        here.remember_preset("/p/5.hds");
+        assert_eq!(here.settings.recent_presets.len(), 10);
+        assert_eq!(here.settings.recent_presets[0], "/p/5.hds");
     }
 
     #[test]
