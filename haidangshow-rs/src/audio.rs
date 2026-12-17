@@ -146,6 +146,8 @@ struct Shared {
     /// headphones: the cued channels (pre fader), or the program when none is cued
     cue: Bus,
     cue_active: AtomicBool,
+    /// program mixes without one input (a remote guest hears everyone but themself)
+    minus_taps: Mutex<Vec<(u32, Sender<Block>)>>,
 }
 
 /// one extra mix (A–G)
@@ -278,6 +280,13 @@ impl Engine {
         rx
     }
 
+    /// the program mix (post fader, post master) without input `id`: what a remote guest hears
+    pub fn tap_minus(&self, id: u32) -> Receiver<Block> {
+        let (tx, rx) = crossbeam_channel::bounded(400);
+        self.shared.minus_taps.lock().unwrap().push((id, tx));
+        rx
+    }
+
     pub fn take_bus_peak(&self, i: usize) -> f32 {
         self.shared.buses.get(i).map(|b| f32::from_bits(b.peak.swap(0, Ordering::Relaxed))).unwrap_or(0.0)
     }
@@ -399,6 +408,9 @@ type BusMixes = [Option<Block>; BUSES];
 fn mix_block(shared: &Shared, gains: &mut HashMap<u32, f32>, fx_states: &mut HashMap<u32, crate::dsp::FxState>, delays: &mut HashMap<u32, VecDeque<f32>>, scratch: &mut [f32]) -> (Block, BusMixes, Option<Block>) {
     let mut mix = vec![0f32; BLOCK_FRAMES * CHANNELS];
     let mut cue_mix: Option<Vec<f32>> = None;
+    // inputs some mix-minus leaves out: keep what they add to the master
+    let minus: Vec<u32> = shared.minus_taps.lock().unwrap().iter().map(|(id, _)| *id).collect();
+    let mut contrib: HashMap<u32, Vec<f32>> = HashMap::new();
     let mut bus_mix: [Option<Vec<f32>>; BUSES] = Default::default();
     let channels: Vec<(u32, Arc<Channel>)> = shared.channels.lock().unwrap().iter().map(|(k, v)| (*k, v.clone())).collect();
     gains.retain(|id, _| channels.iter().any(|(c, _)| c == id));
@@ -465,6 +477,9 @@ fn mix_block(shared: &Shared, gains: &mut HashMap<u32, f32>, fx_states: &mut Has
             for (m, s) in mix.iter_mut().zip(scratch.iter()) {
                 *m += *s;
             }
+            if minus.contains(&id) {
+                contrib.insert(id, scratch.to_vec());
+            }
         }
         for (b, slot) in bus_mix.iter_mut().enumerate() {
             if route & (1 << (b + 1)) != 0 {
@@ -490,6 +505,16 @@ fn mix_block(shared: &Shared, gains: &mut HashMap<u32, f32>, fx_states: &mut Has
         Some(Arc::new(v))
     });
     let master = f32_load(&shared.master_gain);
+    if !minus.is_empty() {
+        let mut taps = shared.minus_taps.lock().unwrap();
+        taps.retain(|(id, tx)| {
+            let out: Vec<f32> = match contrib.get(id) {
+                Some(c) => mix.iter().zip(c.iter()).map(|(m, c)| ((m - c) * master).clamp(-1.0, 1.0)).collect(),
+                None => mix.iter().map(|m| (m * master).clamp(-1.0, 1.0)).collect(),
+            };
+            !matches!(tx.try_send(Arc::new(out)), Err(crossbeam_channel::TrySendError::Disconnected(_)))
+        });
+    }
     let mut peak = 0f32;
     for s in mix.iter_mut() {
         *s = (*s * master).clamp(-1.0, 1.0);
@@ -785,6 +810,30 @@ mod tests {
         assert!(block.iter().all(|s| s.abs() < 1e-6), "program silent");
         assert!(cue.unwrap().iter().all(|s| (s - 0.4).abs() < 1e-4), "cue pre fader");
         assert!(shared.cue_active.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn mix_minus_leaves_out_one_input() {
+        let shared = Shared::default();
+        f32_store(&shared.master_gain, 1.0);
+        let (host, guest) = (Arc::new(Channel::new()), Arc::new(Channel::new()));
+        shared.channels.lock().unwrap().insert(1, host.clone());
+        shared.channels.lock().unwrap().insert(2, guest.clone());
+        for c in [&host, &guest] {
+            c.set_gain(1.0);
+        }
+        let (tx, rx) = crossbeam_channel::bounded(8);
+        shared.minus_taps.lock().unwrap().push((2, tx));
+        host.push(&vec![0.2; BLOCK_FRAMES * CHANNELS]);
+        guest.push(&vec![0.3; BLOCK_FRAMES * CHANNELS]);
+        let mut scratch = vec![0f32; BLOCK_FRAMES * CHANNELS];
+        let (block, _, _) = mix_block(&shared, &mut HashMap::new(), &mut HashMap::new(), &mut HashMap::new(), &mut scratch);
+        assert!((block[0] - 0.5).abs() < 1e-4, "program has both");
+        let minus = rx.try_recv().unwrap();
+        assert!(minus.iter().all(|s| (s - 0.2).abs() < 1e-4), "the guest hears only the host");
+        drop(rx);
+        mix_block(&shared, &mut HashMap::new(), &mut HashMap::new(), &mut HashMap::new(), &mut scratch);
+        assert!(shared.minus_taps.lock().unwrap().is_empty(), "closed taps go away");
     }
 
     #[test]

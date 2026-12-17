@@ -48,7 +48,16 @@ pub const SALT: &str = "vdo.ninja";
 
 /// link the guest opens to send camera + microphone (same format as the old app)
 pub fn invite_url(stream_id: &str, name: &str) -> String {
+    invite_url_with_return(stream_id, name, None)
+}
+
+/// invite link that also plays the mixer's return feed (program + mix-minus) on the guest's page
+pub fn invite_url_with_return(stream_id: &str, name: &str, return_id: Option<&str>) -> String {
     let mut url = format!("{GUEST_SERVER}?push={}&webcam&quality=1", encode(stream_id));
+    if let Some(r) = return_id {
+        url.push_str("&view=");
+        url.push_str(&encode(r));
+    }
     if !name.is_empty() {
         url.push_str("&label=");
         url.push_str(&encode(name));
@@ -403,7 +412,7 @@ async fn close_peer(p: Peer) {
 }
 
 /// decrypt "description", "candidates", "candidate" when the message carries a "vector"
-fn decrypt_fields(msg: &mut Value, key: &[u8; 32]) {
+pub(crate) fn decrypt_fields(msg: &mut Value, key: &[u8; 32]) {
     let Some(vector) = msg.get("vector").and_then(|v| v.as_str()).map(|s| s.to_string()) else { return };
     for field in ["description", "candidates", "candidate"] {
         if let Some(data) = msg.get(field).and_then(|v| v.as_str()) {
@@ -414,7 +423,7 @@ fn decrypt_fields(msg: &mut Value, key: &[u8; 32]) {
     }
 }
 
-fn parse_candidate(v: &Value) -> Option<RTCIceCandidateInit> {
+pub(crate) fn parse_candidate(v: &Value) -> Option<RTCIceCandidateInit> {
     let candidate = v.get("candidate")?.as_str()?.to_string();
     if candidate.is_empty() {
         return None;

@@ -59,6 +59,8 @@ pub struct Plan {
     pub zoom: Option<[f32; 4]>,
     /// inputs that fill the space beside their picture with a blurred copy (Fit + Blur)
     pub blur_fill: std::collections::HashSet<u32>,
+    /// more consumers of the program frames (return feed to guests, vertical output…)
+    pub taps: Vec<FrameSlot>,
 }
 
 /// texture views for the window (sRGB views, egui samples them as linear)
@@ -779,7 +781,7 @@ impl Compositor {
         self.draw_program(&mut encoder, &plan);
 
         let snapshot = self.shared.program_tap.due();
-        let outputs = plan.record.is_some() || plan.ndi.is_some() || plan.stream.is_some();
+        let outputs = plan.record.is_some() || plan.ndi.is_some() || plan.stream.is_some() || !plan.taps.is_empty();
         // the slot copied last frame (finished on the GPU by now)
         let previous = (self.ring_next + self.ring.len().max(1) - 1) % self.ring.len().max(1);
         let slot = if outputs || snapshot { self.encode_readback(&mut encoder) } else { None };
@@ -796,7 +798,7 @@ impl Compositor {
         if !self.ring.is_empty() && Some(previous) != slot {
             if let Some((frame, snap)) = self.collect_readback(previous) {
                 let frame = Arc::new(frame);
-                for s in plan.record.iter().chain(plan.ndi.iter()).chain(plan.stream.iter()) {
+                for s in plan.record.iter().chain(plan.ndi.iter()).chain(plan.stream.iter()).chain(plan.taps.iter()) {
                     *s.lock().unwrap() = Some(frame.clone());
                 }
                 if snap {

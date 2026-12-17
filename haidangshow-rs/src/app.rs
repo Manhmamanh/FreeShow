@@ -215,6 +215,10 @@ pub struct App {
     qr_cache: HashMap<String, (usize, Vec<bool>)>,
     last_advance: HashMap<u32, Instant>,
     ndi_out: Option<NdiOutput>,
+    /// return feed to remote guests: the shared program encoder and one publisher per guest
+    return_hub: Option<Arc<crate::guest_return::VideoHub>>,
+    guest_returns: HashMap<u32, crate::guest_return::ReturnFeed>,
+    return_error: Option<Instant>,
     ndi_out_key: String,
     ndi_out_error: Option<(String, Instant)>,
     displays: Vec<Display>,
@@ -336,6 +340,9 @@ impl App {
             qr_cache: HashMap::new(),
             last_advance: HashMap::new(),
             ndi_out: None,
+            return_hub: None,
+            guest_returns: HashMap::new(),
+            return_error: None,
             ndi_out_key: String::new(),
             ndi_out_error: None,
             displays: output::displays(),
@@ -606,6 +613,52 @@ impl App {
     }
 
     /// NDI output follows the settings (started/stopped/renamed)
+    /// program + mix-minus back to every guest that has it on
+    fn sync_guest_returns(&mut self) {
+        use crate::guest_return::{return_id, ReturnConfig, ReturnFeed, VideoHub};
+        let wanted: Vec<(u32, String)> = self.state.inputs.iter().filter(|i| i.kind == InputKind::Guest && i.guest_return).map(|i| (i.id, i.source.clone())).collect();
+        if wanted.is_empty() {
+            self.guest_returns.clear();
+            self.return_hub = None;
+            return;
+        }
+        let (w, h) = (self.state.settings.width, self.state.settings.height);
+        if self.return_hub.as_ref().is_some_and(|hub| (hub.width, hub.height) != (w, h)) {
+            self.guest_returns.clear();
+            self.return_hub = None;
+        }
+        if self.return_hub.is_none() {
+            if self.return_error.is_some_and(|at| at.elapsed() < Duration::from_secs(10)) {
+                return;
+            }
+            match VideoHub::start(w, h) {
+                Ok(hub) => self.return_hub = Some(hub),
+                Err(e) => {
+                    self.return_error = Some(Instant::now());
+                    self.toast(format!("Đường về cho khách: {e}"));
+                    return;
+                }
+            }
+        }
+        let Some(hub) = self.return_hub.clone() else { return };
+        self.guest_returns.retain(|id, _| wanted.iter().any(|(w, _)| w == id));
+        for (id, stream) in wanted {
+            if self.guest_returns.contains_key(&id) {
+                continue;
+            }
+            match ReturnFeed::start(ReturnConfig::new(&return_id(&stream)), hub.clone(), self.engine.tap_minus(id)) {
+                Ok(f) => {
+                    self.guest_returns.insert(id, f);
+                }
+                Err(e) => {
+                    self.return_error = Some(Instant::now());
+                    self.toast(format!("Đường về cho khách: {e}"));
+                    return;
+                }
+            }
+        }
+    }
+
     fn sync_ndi_output(&mut self) {
         let s = &self.state.settings;
         let key = format!("{}|{}x{}@{}", s.ndi_name, s.width, s.height, s.fps);
@@ -955,7 +1008,8 @@ impl App {
             overlays.push(STINGER_ID);
         }
         let blur_fill = self.state.inputs.iter().filter(|i| i.fit_blur || self.state.settings.fit_blur_all).map(|i| i.id).collect();
-        *plan = Plan { program: self.state.program, transition: self.transition, pips, fx, width: self.state.settings.width, height: self.state.settings.height, fps: self.state.settings.fps, record, ndi, stream, overlays, zoom, scene: scene_draw, crops, active, thumb_fps, blur_fill };
+        let taps = self.return_hub.iter().map(|h| h.slot.clone()).collect();
+        *plan = Plan { program: self.state.program, transition: self.transition, pips, fx, width: self.state.settings.width, height: self.state.settings.height, fps: self.state.settings.fps, record, ndi, stream, overlays, zoom, scene: scene_draw, crops, active, thumb_fps, blur_fill, taps };
     }
 
     /// sources seen on an output or a monitor right now: these get every frame
@@ -1456,7 +1510,9 @@ impl App {
 
     fn guest_card(&mut self, ui: &mut egui::Ui, input: &crate::state::Input, w: f32) {
         let id = input.id;
-        let url = guest::invite_url(&input.source, &input.name);
+        let ret = input.guest_return.then(|| crate::guest_return::return_id(&input.source));
+        let url = guest::invite_url_with_return(&input.source, &input.name, ret.as_deref());
+        let ret_status = self.guest_returns.get(&id).map(|r| r.status());
         let status = self.running.get(&id).and_then(|r| r.status());
         let live = status.as_ref().is_some_and(|(_, c)| *c == PVW);
         egui::Frame::new().fill(PANEL2).stroke(Stroke::new(1.0_f32, if live { PVW } else { BORDER })).corner_radius(6).inner_margin(8).show(ui, |ui| {
@@ -1473,6 +1529,20 @@ impl App {
                     let (text, color) = status.clone().unwrap_or_else(|| ("Đang chuẩn bị…".into(), WARN));
                     ui.label(RichText::new(if live { text } else { format!("● {}", text.trim_start_matches("● ")) }).color(color).small());
                     ui.label(RichText::new(truncate(&url, 34)).small().color(MUTED)).on_hover_text(&url);
+                    let mut ret_on = input.guest_return;
+                    if ui.checkbox(&mut ret_on, RichText::new("Khách nghe + xem chương trình").small()).on_hover_text("Gửi về cho khách hình Program và tiếng tổng TRỪ giọng của chính khách (mix-minus): khách nghe MC hỏi mà không vọng tiếng. Đổi công tắc thì link mời đổi: gửi lại link cho khách.").changed() {
+                        if let Some(i) = self.state.input_mut(id) {
+                            i.guest_return = ret_on;
+                        }
+                    }
+                    if let Some(st) = &ret_status {
+                        let c = match st {
+                            crate::guest_return::ReturnStatus::Watching => PVW,
+                            crate::guest_return::ReturnStatus::Error(_) => WARN,
+                            _ => MUTED,
+                        };
+                        ui.label(RichText::new(st.label()).small().color(c));
+                    }
                     ui.horizontal_wrapped(|ui| {
                         if ui.button("Copy link").clicked() {
                             ui.ctx().copy_text(url.clone());
@@ -2615,6 +2685,7 @@ impl eframe::App for App {
         }
         self.sync_inputs();
         self.sync_ndi_output();
+        self.sync_guest_returns();
         self.sync_replay();
         self.sync_midi();
         self.update_transition();

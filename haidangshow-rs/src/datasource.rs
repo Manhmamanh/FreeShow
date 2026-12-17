@@ -326,7 +326,8 @@ pub fn parse_xml(text: &str) -> Result<Table, String> {
 
 /// the child tag of the root that repeats most (a generic XML list)
 fn repeated_tag(text: &str) -> Option<String> {
-    let mut counts: std::collections::HashMap<String, usize> = Default::default();
+    // (tag, count) in order of first appearance: on a tie the outer record tag comes first
+    let mut counts: Vec<(String, usize)> = vec![];
     let mut rest = text;
     while let Some(i) = rest.find('<') {
         rest = &rest[i + 1..];
@@ -334,9 +335,14 @@ fn repeated_tag(text: &str) -> Option<String> {
             continue;
         }
         let end = rest.find(|c: char| c.is_whitespace() || c == '>' || c == '/').unwrap_or(rest.len());
-        *counts.entry(rest[..end].to_string()).or_default() += 1;
+        let name = &rest[..end];
+        match counts.iter_mut().find(|(k, _)| k == name) {
+            Some((_, n)) => *n += 1,
+            None => counts.push((name.to_string(), 1)),
+        }
     }
-    counts.into_iter().filter(|(_, n)| *n > 1).max_by_key(|(_, n)| *n).map(|(k, _)| k)
+    let best = counts.iter().map(|(_, n)| *n).max().filter(|n| *n > 1)?;
+    counts.into_iter().find(|(_, n)| *n == best).map(|(k, _)| k)
 }
 
 fn read_excel(path: &Path, sheet: &str) -> Result<Table, String> {

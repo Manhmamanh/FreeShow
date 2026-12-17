@@ -152,6 +152,13 @@ pub struct Input {
     /// heard on the headphone (cue / PFL) output
     #[serde(default)]
     pub cue: bool,
+    /// remote guest: send them the program picture and a mix-minus (their link views it)
+    #[serde(default = "yes")]
+    pub guest_return: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 fn one() -> f32 {
@@ -244,6 +251,7 @@ impl Input {
             ptz_shot: None,
             audio_delay_ms: 0,
             cue: false,
+            guest_return: true,
         }
     }
     /// the crop, when it is not the whole picture (kept valid: at least 2 % each way)
