@@ -13,6 +13,10 @@ pub const SAMPLE_RATE: u32 = 48_000;
 pub const CHANNELS: usize = 2;
 /// mixer block: 10 ms
 pub const BLOCK_FRAMES: usize = 480;
+/// extra mixes besides the master (A–G): a Zoom/Teams mix-minus, a headphone feed, a recorder…
+pub const BUSES: usize = 7;
+/// routing bit of the master mix (bus A is bit 1 … bus G bit 7)
+pub const ROUTE_MASTER: u8 = 1;
 /// max audio kept per input before old samples are dropped (keeps latency low)
 const MAX_BUFFER_SAMPLES: usize = SAMPLE_RATE as usize * CHANNELS / 4;
 
@@ -33,11 +37,41 @@ pub struct Channel {
     /// highest pre-fader sample since the meter was last read
     peak: AtomicU32,
     taps: Mutex<Vec<Sender<Block>>>,
+    /// gate / EQ / compressor settings
+    fx: Mutex<crate::dsp::AudioFx>,
+    /// compressor gain reduction (dB, ≤ 0) of the last block
+    reduction: AtomicU32,
+    /// mixes this input goes to: bit 0 master, bits 1..=7 buses A–G
+    route: AtomicU32,
 }
 
 impl Channel {
     pub(crate) fn new() -> Self {
-        Self { buf: Mutex::new(VecDeque::with_capacity(MAX_BUFFER_SAMPLES)), gain: AtomicU32::new(0f32.to_bits()), peak: AtomicU32::new(0), taps: Mutex::new(vec![]) }
+        Self {
+            buf: Mutex::new(VecDeque::with_capacity(MAX_BUFFER_SAMPLES)),
+            gain: AtomicU32::new(0f32.to_bits()),
+            peak: AtomicU32::new(0),
+            taps: Mutex::new(vec![]),
+            fx: Mutex::new(Default::default()),
+            reduction: AtomicU32::new(0f32.to_bits()),
+            route: AtomicU32::new(ROUTE_MASTER as u32),
+        }
+    }
+
+    pub fn set_fx(&self, fx: &crate::dsp::AudioFx) {
+        let mut f = self.fx.lock().unwrap();
+        if *f != *fx {
+            *f = *fx;
+        }
+    }
+
+    pub fn set_route(&self, route: u8) {
+        self.route.store(route as u32, Ordering::Relaxed)
+    }
+
+    /// compressor gain reduction in dB (0 = none)
+    pub fn reduction(&self) -> f32 {
+        f32_load(&self.reduction)
     }
 
     /// add interleaved stereo samples (from a capture callback or decoder)
@@ -86,9 +120,22 @@ struct Shared {
     master_peak: AtomicU32,
     master_taps: Mutex<Vec<Sender<Block>>>,
     /// mixed audio waiting for the sound card
-    output: Mutex<VecDeque<f32>>,
+    output: Arc<Mutex<VecDeque<f32>>>,
     output_enabled: AtomicBool,
     stop: AtomicBool,
+    buses: [Bus; BUSES],
+}
+
+/// one extra mix (A–G)
+#[derive(Default)]
+struct Bus {
+    gain: AtomicU32,
+    peak: AtomicU32,
+    /// audio waiting for the bus's own sound card
+    queue: Arc<Mutex<VecDeque<f32>>>,
+    /// a sound card plays this bus
+    playing: AtomicBool,
+    taps: Mutex<Vec<Sender<Block>>>,
 }
 
 pub struct Engine {
@@ -96,6 +143,8 @@ pub struct Engine {
     thread: Option<std::thread::JoinHandle<()>>,
     _output: Option<cpal::Stream>,
     inputs: Mutex<HashMap<String, (cpal::Stream, MicTargets)>>,
+    /// sound card of each bus: the device asked for and its stream (None when it failed)
+    bus_outputs: Mutex<Vec<(String, Option<cpal::Stream>)>>,
 }
 
 impl Engine {
@@ -103,11 +152,11 @@ impl Engine {
     pub fn start(play_out: bool) -> Self {
         let shared = Arc::new(Shared::default());
         f32_store(&shared.master_gain, 1.0);
-        let output = if play_out { open_output(shared.clone()) } else { None };
+        let output = if play_out { open_output(None, shared.output.clone()).map_err(|e| log::warn!("sound card: {e}")).ok() } else { None };
         shared.output_enabled.store(output.is_some(), Ordering::Relaxed);
         let s = shared.clone();
         let thread = std::thread::Builder::new().name("audio-mixer".into()).spawn(move || mixer_loop(s)).expect("audio thread");
-        Self { shared, thread: Some(thread), _output: output, inputs: Mutex::new(HashMap::new()) }
+        Self { shared, thread: Some(thread), _output: output, inputs: Mutex::new(HashMap::new()), bus_outputs: Mutex::new((0..BUSES).map(|_| (String::new(), None)).collect()) }
     }
 
     pub fn channel(&self, id: u32) -> Arc<Channel> {
@@ -142,6 +191,42 @@ impl Engine {
     pub fn tap_master(&self) -> Receiver<Block> {
         let (tx, rx) = crossbeam_channel::bounded(400);
         self.shared.master_taps.lock().unwrap().push(tx);
+        rx
+    }
+
+    /// volume of bus `i` (0 = silent) and the sound card it plays on ("" = none).
+    /// Returns an error the first time a device cannot be opened.
+    pub fn set_bus(&self, i: usize, gain: f32, device: &str) -> Result<(), String> {
+        let Some(bus) = self.shared.buses.get(i) else { return Ok(()) };
+        f32_store(&bus.gain, gain.max(0.0));
+        let mut outs = self.bus_outputs.lock().unwrap();
+        let slot = &mut outs[i];
+        if slot.0 == device {
+            return Ok(());
+        }
+        slot.0 = device.to_string();
+        slot.1 = None;
+        bus.playing.store(false, Ordering::Relaxed);
+        bus.queue.lock().unwrap().clear();
+        if device.is_empty() {
+            return Ok(());
+        }
+        let s = open_output(Some(device), bus.queue.clone())?;
+        slot.1 = Some(s);
+        bus.playing.store(true, Ordering::Relaxed);
+        Ok(())
+    }
+
+    pub fn take_bus_peak(&self, i: usize) -> f32 {
+        self.shared.buses.get(i).map(|b| f32::from_bits(b.peak.swap(0, Ordering::Relaxed))).unwrap_or(0.0)
+    }
+
+    /// the mix of bus `i` (post bus volume), e.g. for NDI or a recording
+    pub fn tap_bus(&self, i: usize) -> Receiver<Block> {
+        let (tx, rx) = crossbeam_channel::bounded(400);
+        if let Some(b) = self.shared.buses.get(i) {
+            b.taps.lock().unwrap().push(tx);
+        }
         rx
     }
 
@@ -192,6 +277,7 @@ fn mixer_loop(shared: Arc<Shared>) {
     let start = Instant::now();
     let mut produced: u64 = 0;
     let mut gains: HashMap<u32, f32> = HashMap::new();
+    let mut fx: HashMap<u32, crate::dsp::FxState> = HashMap::new();
     let mut scratch = vec![0f32; BLOCK_FRAMES * CHANNELS];
     while !shared.stop.load(Ordering::Relaxed) {
         let due = (start.elapsed().as_secs_f64() * SAMPLE_RATE as f64) as u64;
@@ -200,7 +286,18 @@ fn mixer_loop(shared: Arc<Shared>) {
             produced = due - BLOCK_FRAMES as u64;
         }
         while produced + BLOCK_FRAMES as u64 <= due {
-            let block = mix_block(&shared, &mut gains, &mut scratch);
+            let (block, buses) = mix_block(&shared, &mut gains, &mut fx, &mut scratch);
+            for (bus, mix) in shared.buses.iter().zip(buses) {
+                let Some(mix) = mix else { continue };
+                if bus.playing.load(Ordering::Relaxed) {
+                    let mut q = bus.queue.lock().unwrap();
+                    q.extend(mix.iter().copied());
+                    let max = SAMPLE_RATE as usize * CHANNELS * 15 / 100;
+                    let excess = q.len().saturating_sub(max);
+                    q.drain(..excess - excess % CHANNELS);
+                }
+                bus.taps.lock().unwrap().retain(|tx| !matches!(tx.try_send(mix.clone()), Err(crossbeam_channel::TrySendError::Disconnected(_))));
+            }
             shared.master_taps.lock().unwrap().retain(|tx| !matches!(tx.try_send(block.clone()), Err(crossbeam_channel::TrySendError::Disconnected(_))));
             if shared.output_enabled.load(Ordering::Relaxed) {
                 let mut out = shared.output.lock().unwrap();
@@ -216,10 +313,14 @@ fn mixer_loop(shared: Arc<Shared>) {
     }
 }
 
-fn mix_block(shared: &Shared, gains: &mut HashMap<u32, f32>, scratch: &mut [f32]) -> Block {
+type BusMixes = [Option<Block>; BUSES];
+
+fn mix_block(shared: &Shared, gains: &mut HashMap<u32, f32>, fx_states: &mut HashMap<u32, crate::dsp::FxState>, scratch: &mut [f32]) -> (Block, BusMixes) {
     let mut mix = vec![0f32; BLOCK_FRAMES * CHANNELS];
+    let mut bus_mix: [Option<Vec<f32>>; BUSES] = Default::default();
     let channels: Vec<(u32, Arc<Channel>)> = shared.channels.lock().unwrap().iter().map(|(k, v)| (*k, v.clone())).collect();
     gains.retain(|id, _| channels.iter().any(|(c, _)| c == id));
+    fx_states.retain(|id, _| channels.iter().any(|(c, _)| c == id));
     for (id, ch) in channels {
         ch.pull(scratch);
         let peak = scratch.iter().fold(0f32, |m, s| m.max(s.abs()));
@@ -233,6 +334,11 @@ fn mix_block(shared: &Shared, gains: &mut HashMap<u32, f32>, scratch: &mut [f32]
                 taps.retain(|tx| !matches!(tx.try_send(raw.clone()), Err(crossbeam_channel::TrySendError::Disconnected(_))));
             }
         }
+        // gate → EQ → compressor
+        let fx = *ch.fx.lock().unwrap();
+        let state = fx_states.entry(id).or_default();
+        state.process(&fx, scratch);
+        f32_store(&ch.reduction, state.reduction);
         // ramp the gain over the block (no clicks when cutting/fading)
         let target = f32_load(&ch.gain);
         let current = gains.entry(id).or_insert(target);
@@ -240,11 +346,39 @@ fn mix_block(shared: &Shared, gains: &mut HashMap<u32, f32>, scratch: &mut [f32]
         for frame in 0..BLOCK_FRAMES {
             let g = *current + step * frame as f32;
             for c in 0..CHANNELS {
-                mix[frame * CHANNELS + c] += scratch[frame * CHANNELS + c] * g;
+                scratch[frame * CHANNELS + c] *= g;
             }
         }
         *current = target;
+        let route = ch.route.load(Ordering::Relaxed) as u8;
+        if route & ROUTE_MASTER != 0 {
+            for (m, s) in mix.iter_mut().zip(scratch.iter()) {
+                *m += *s;
+            }
+        }
+        for (b, slot) in bus_mix.iter_mut().enumerate() {
+            if route & (1 << (b + 1)) != 0 {
+                let dst = slot.get_or_insert_with(|| vec![0f32; BLOCK_FRAMES * CHANNELS]);
+                for (m, s) in dst.iter_mut().zip(scratch.iter()) {
+                    *m += *s;
+                }
+            }
+        }
     }
+    let buses: BusMixes = std::array::from_fn(|b| {
+        let bus = &shared.buses[b];
+        let mut v = bus_mix[b].take()?;
+        let g = f32_load(&bus.gain);
+        let mut peak = 0f32;
+        for s in v.iter_mut() {
+            *s = (*s * g).clamp(-1.0, 1.0);
+            peak = peak.max(s.abs());
+        }
+        if peak > f32_load(&bus.peak) {
+            f32_store(&bus.peak, peak);
+        }
+        Some(Arc::new(v))
+    });
     let master = f32_load(&shared.master_gain);
     let mut peak = 0f32;
     for s in mix.iter_mut() {
@@ -254,7 +388,7 @@ fn mix_block(shared: &Shared, gains: &mut HashMap<u32, f32>, scratch: &mut [f32]
     if peak > f32_load(&shared.master_peak) {
         f32_store(&shared.master_peak, peak);
     }
-    Arc::new(mix)
+    (Arc::new(mix), buses)
 }
 
 /// linear resampler for one interleaved stream (good enough for speech/monitoring)
@@ -306,6 +440,11 @@ fn to_stereo(input: &[f32], channels: usize, out: &mut Vec<f32>) {
         out.push(l);
         out.push(r);
     }
+}
+
+pub fn output_device_names() -> Vec<String> {
+    use cpal::traits::{DeviceTrait, HostTrait};
+    cpal::default_host().output_devices().map(|devs| devs.filter_map(|d| d.name().ok()).collect()).unwrap_or_default()
 }
 
 pub fn input_device_names() -> Vec<String> {
@@ -367,13 +506,17 @@ fn open_input(device_name: &str, targets: Arc<Mutex<Vec<Arc<Channel>>>>) -> Resu
     Ok(stream)
 }
 
-fn open_output(shared: Arc<Shared>) -> Option<cpal::Stream> {
+/// play a queue of 48 kHz stereo on a sound card (None = the default one)
+fn open_output(device_name: Option<&str>, queue: Arc<Mutex<VecDeque<f32>>>) -> Result<cpal::Stream, String> {
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-    let device = cpal::default_host().default_output_device()?;
-    let config = device.default_output_config().ok()?;
+    let host = cpal::default_host();
+    let device = match device_name {
+        None => host.default_output_device().ok_or("Không có loa / sound card")?,
+        Some(name) => host.output_devices().map_err(|e| e.to_string())?.find(|d| d.name().map(|n| n == name).unwrap_or(false)).ok_or_else(|| format!("Không tìm thấy thiết bị ra \"{name}\""))?,
+    };
+    let config = device.default_output_config().map_err(|e| e.to_string())?;
     if config.sample_format() != cpal::SampleFormat::F32 {
-        log::warn!("sound card is not f32, monitoring disabled");
-        return None;
+        return Err("Thiết bị ra không dùng định dạng f32".into());
     }
     let channels = config.channels() as usize;
     let mut resampler = Resampler::new(SAMPLE_RATE, config.sample_rate().0);
@@ -386,7 +529,7 @@ fn open_output(shared: Arc<Shared>) -> Option<cpal::Stream> {
                 let frames = data.len() / channels;
                 while pending.len() < frames * CHANNELS {
                     let chunk: Vec<f32> = {
-                        let mut out = shared.output.lock().unwrap();
+                        let mut out = queue.lock().unwrap();
                         let n = out.len().min(BLOCK_FRAMES * CHANNELS);
                         out.drain(..n).collect()
                     };
@@ -412,9 +555,9 @@ fn open_output(shared: Arc<Shared>) -> Option<cpal::Stream> {
             |e| log::warn!("sound card: {e}"),
             None,
         )
-        .ok()?;
-    stream.play().ok()?;
-    Some(stream)
+        .map_err(|e| e.to_string())?;
+    stream.play().map_err(|e| e.to_string())?;
+    Ok(stream)
 }
 
 /// dBFS of a 0..1 peak (-60 floor)
@@ -462,6 +605,29 @@ mod tests {
         let raw: Vec<f32> = tap.try_iter().flat_map(|b| b.iter().copied().collect::<Vec<_>>()).collect();
         assert!(raw.iter().any(|s| (*s - 0.5).abs() < 1e-6));
         assert_eq!(engine.take_master_peak(), 0.0);
+    }
+
+    #[test]
+    fn buses_get_only_the_inputs_routed_to_them() {
+        let engine = Engine::start(false);
+        let master = engine.tap_master();
+        let bus_a = engine.tap_bus(0);
+        engine.set_bus(0, 1.0, "").unwrap();
+        let mic = engine.channel(1);
+        let guest = engine.channel(2);
+        mic.set_gain(1.0);
+        guest.set_gain(1.0);
+        // mic to master + bus A, guest to master only (a mix-minus for the guest)
+        mic.set_route(ROUTE_MASTER | 0b10);
+        guest.set_route(ROUTE_MASTER);
+        mic.push(&vec![0.2; 9600]);
+        guest.push(&vec![0.3; 9600]);
+        std::thread::sleep(Duration::from_millis(120));
+        let m: f32 = master.try_iter().flat_map(|b| b.iter().copied().collect::<Vec<_>>()).fold(0.0, f32::max);
+        let a: f32 = bus_a.try_iter().flat_map(|b| b.iter().copied().collect::<Vec<_>>()).fold(0.0, f32::max);
+        assert!((m - 0.5).abs() < 0.01, "master {m}");
+        assert!((a - 0.2).abs() < 0.01, "bus A {a}");
+        assert!(engine.take_bus_peak(0) > 0.19);
     }
 
     #[test]

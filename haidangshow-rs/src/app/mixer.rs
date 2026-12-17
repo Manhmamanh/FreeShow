@@ -135,7 +135,13 @@ impl App {
         ui.horizontal(|ui| {
             ui.label(RichText::new("AUDIO MIXER").small().strong().color(MUTED));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(RichText::new("M: tắt tiếng · A: tiếng theo hình").small().color(MUTED));
+                let used = self.state.buses.iter().filter(|b| !b.device.is_empty()).count();
+                let text = if used > 0 { format!("Bus A–G · {used}") } else { "Bus A–G".into() };
+                let b = egui::Button::new(RichText::new(text).small().color(Color32::WHITE)).fill(if self.buses_open || used > 0 { ACCENT } else { PANEL });
+                if ui.add(b).on_hover_text("7 bản trộn phụ: mix-minus cho Zoom/Teams, tai nghe, BlackHole…").clicked() {
+                    self.buses_open = !self.buses_open;
+                }
+                ui.label(RichText::new("M tắt · A theo hình").small().color(MUTED)).on_hover_text("M: tắt tiếng · A: chỉ có tiếng khi nguồn lên sóng · FX: lọc ồn, EQ, nén, gửi bus");
             });
         });
         let inputs: Vec<Input> = self.state.inputs.iter().filter(|i| i.has_sound()).cloned().collect();
@@ -190,7 +196,7 @@ impl App {
                 } else {
                     ui.label(RichText::new(if on_air { "● ON AIR" } else if audible { "có tiếng" } else { "không ra" }).size(9.5).color(if on_air { PGM } else if audible { PVW } else { MUTED }));
                 }
-                let fader_h = (height - 150.0 - if input.kind == InputKind::Camera { 26.0 } else { 0.0 }).max(48.0);
+                let fader_h = (height - 178.0 - if input.kind == InputKind::Camera { 26.0 } else { 0.0 }).max(48.0);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 3.0;
                     ui.add_space(2.0);
@@ -213,6 +219,19 @@ impl App {
                         ui.add_sized([32.0, 24.0], egui::Label::new(RichText::new("ON").small().color(PVW))).on_hover_text("Luôn có tiếng (không có hình)");
                     }
                 });
+                // processing + routing
+                let fx_on = input.audio_fx.any();
+                let buses = (input.route >> 1).count_ones();
+                let off_master = input.route & crate::audio::ROUTE_MASTER == 0;
+                let label = match (fx_on, buses) {
+                    (_, 0) => "FX".to_string(),
+                    (_, n) => format!("FX·{n}"),
+                };
+                let fxb = egui::Button::new(RichText::new(label).small().strong().color(if fx_on || buses > 0 { Color32::WHITE } else { TEXT })).fill(if fx_on { ACCENT } else { PANEL }).stroke(Stroke::new(1.0_f32, if off_master { WARN } else { Color32::TRANSPARENT })).min_size(egui::vec2(67.0, 22.0));
+                let tip = if off_master { "Lọc ồn, EQ, compressor, gửi bus.\n⚠ Không gửi vào Master" } else { "Lọc ồn (gate), EQ 3 dải, compressor, gửi tới bus A–G" };
+                if ui.add(fxb).on_hover_text(tip).clicked() {
+                    self.audio_fx_open = if self.audio_fx_open == Some(id) { None } else { Some(id) };
+                }
                 if input.kind == InputKind::Camera {
                     let current = input.linked_mic.clone().unwrap_or_else(|| "— không —".into());
                     egui::ComboBox::from_id_salt(("mic", id)).width(66.0).selected_text(RichText::new("🎤 micro").small()).show_ui(ui, |ui| {

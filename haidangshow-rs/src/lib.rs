@@ -1,6 +1,7 @@
 //! Haidangshow Mixer: native live video mixer (Rust + wgpu + FFmpeg).
 
 pub mod audio;
+pub mod dsp;
 pub mod ffmpeg;
 pub mod recorder;
 pub mod stream;

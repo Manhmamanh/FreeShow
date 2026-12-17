@@ -17,6 +17,7 @@ use crate::window::{self, WindowCapture};
 use crate::state::{input_gain, InputKind, MixerState, TransitionKind, TransitionState, PIP_SLOTS};
 use eframe::egui::{self, Color32, CornerRadius, RichText, Sense, Stroke, StrokeKind};
 
+mod buses;
 mod crop;
 mod data;
 mod golive;
@@ -174,6 +175,12 @@ pub struct App {
     iso: HashMap<u32, Iso>,
     devices: Devices,
     mics: Vec<String>,
+    /// processing window of this input open
+    audio_fx_open: Option<u32>,
+    buses_open: bool,
+    bus_levels: [f32; crate::audio::BUSES],
+    /// sound cards (for the buses)
+    out_devices: Vec<String>,
     dock: Dock,
     fx_input: Option<u32>,
     path_input: String,
@@ -287,6 +294,10 @@ impl App {
             iso: HashMap::new(),
             devices: Devices::default(),
             mics: vec![],
+            audio_fx_open: None,
+            buses_open: false,
+            bus_levels: [0.0; crate::audio::BUSES],
+            out_devices: vec![],
             dock: Dock::None,
             fx_input: None,
             path_input: String::new(),
@@ -940,6 +951,7 @@ impl App {
                 *level = if peak > *level { peak } else { *level * 0.85 + peak * 0.15 };
             }
         }
+        self.sync_buses();
         self.engine.set_master_gain(self.state.master_volume);
         let p = self.engine.take_master_peak();
         self.master_level = if p > self.master_level { p } else { self.master_level * 0.85 + p * 0.15 };
@@ -2625,6 +2637,8 @@ impl eframe::App for App {
         self.help_window(ctx);
         self.projector_window(ctx);
         self.multiview_window(ctx);
+        self.audio_fx_window(ctx);
+        self.buses_window(ctx);
         self.identify_displays(ctx);
         self.dropped_files(ctx);
         self.update_status();

@@ -134,6 +134,47 @@ pub struct Input {
     /// "Fit + Blur": fill the space beside the picture with a blurred copy
     #[serde(default)]
     pub fit_blur: bool,
+    /// sound processing: noise gate, 3-band EQ, compressor
+    #[serde(default)]
+    pub audio_fx: crate::dsp::AudioFx,
+    /// mixes the sound goes to: bit 0 master, bits 1..=7 buses A–G
+    #[serde(default = "master_route")]
+    pub route: u8,
+}
+
+fn master_route() -> u8 {
+    crate::audio::ROUTE_MASTER
+}
+
+/// an extra audio mix (bus A–G): its own volume and sound card
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AudioBus {
+    /// "" = "Bus A"…
+    pub name: String,
+    pub volume: f32,
+    pub muted: bool,
+    /// output device ("" = not played anywhere)
+    pub device: String,
+}
+
+impl Default for AudioBus {
+    fn default() -> Self {
+        Self { name: String::new(), volume: 1.0, muted: false, device: String::new() }
+    }
+}
+
+impl AudioBus {
+    pub fn letter(i: usize) -> char {
+        (b'A' + i as u8) as char
+    }
+    pub fn label(&self, i: usize) -> String {
+        if self.name.trim().is_empty() {
+            format!("Bus {}", Self::letter(i))
+        } else {
+            self.name.trim().to_string()
+        }
+    }
 }
 
 pub const FULL_CROP: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
@@ -159,6 +200,8 @@ impl Input {
             auto_advance_s: 0,
             crop: FULL_CROP,
             fit_blur: false,
+            audio_fx: Default::default(),
+            route: crate::audio::ROUTE_MASTER,
         }
     }
     /// the crop, when it is not the whole picture (kept valid: at least 2 % each way)
@@ -420,6 +463,9 @@ pub struct MixerState {
     pub scene: SceneSettings,
     #[serde(default)]
     pub trans: TransitionOptions,
+    /// audio buses A–G (mix-minus, headphones, a second recorder…)
+    #[serde(default)]
+    pub buses: [AudioBus; crate::audio::BUSES],
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -452,7 +498,7 @@ impl Default for SceneSettings {
 
 impl Default for MixerState {
     fn default() -> Self {
-        Self { inputs: vec![], preview: None, program: None, transition: TransitionKind::Fade, transition_ms: 800, pips: Default::default(), master_volume: 1.0, settings: Settings::default(), next_id: 1, overlays: Default::default(), scene: Default::default(), trans: Default::default() }
+        Self { inputs: vec![], preview: None, program: None, transition: TransitionKind::Fade, transition_ms: 800, pips: Default::default(), master_volume: 1.0, settings: Settings::default(), next_id: 1, overlays: Default::default(), scene: Default::default(), trans: Default::default(), buses: Default::default() }
     }
 }
 
