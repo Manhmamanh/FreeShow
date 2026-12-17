@@ -88,8 +88,10 @@ pub(crate) fn video_encoder_args(bitrate_kbps: u32, fps: u32) -> Vec<String> {
     let b = format!("{bitrate_kbps}k");
     let gop = (fps * 2).to_string();
     if cfg!(target_os = "macos") {
-        // Apple hardware encoder: almost no CPU
-        ["-c:v", "h264_videotoolbox", "-realtime", "1", "-b:v", &b, "-g", &gop].iter().map(|s| s.to_string()).collect()
+        // Apple hardware encoder: almost no CPU. Apple's software encoder takes over when no
+        // hardware session can be had (all in use by REC + ISO + vertical + live, a virtual
+        // machine): without it the recording fails with "cannot create compression session"
+        ["-c:v", "h264_videotoolbox", "-realtime", "1", "-allow_sw", "1", "-b:v", &b, "-g", &gop].iter().map(|s| s.to_string()).collect()
     } else {
         ["-c:v", "libx264", "-preset", "veryfast", "-b:v", &b, "-g", &gop].iter().map(|s| s.to_string()).collect()
     }
