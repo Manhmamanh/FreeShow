@@ -85,6 +85,8 @@ pub(super) struct Live {
     /// row + table version written into the lower third / ticker last
     pub(super) lower_applied: Option<(usize, usize, Option<usize>, u64)>,
     pub(super) ticker_applied: Option<(usize, Option<usize>, u64)>,
+    /// comments, poll, lucky draw, countdown page, slate
+    pub(super) desk: super::show::Desk,
 }
 
 /// the overlays in the "Lớp phủ" list
@@ -136,6 +138,7 @@ impl Default for Live {
             lower_swap: None,
             lower_applied: None,
             ticker_applied: None,
+            desk: Default::default(),
         }
     }
 }
@@ -454,7 +457,8 @@ impl App {
         }
 
         self.sync_data();
-        let scene = Scene { overlays: self.state.overlays.clone(), timer: self.live.timer, match_clock: self.live.match_clock, weather, ink: self.live.ink.clone(), tags: self.scene_tags() };
+        self.sync_show();
+        let scene = Scene { overlays: self.state.overlays.clone(), timer: self.live.timer, match_clock: self.live.match_clock, weather, ink: self.live.ink.clone(), tags: self.scene_tags(), show: self.live.desk.show.clone() };
         if let Some(o) = self.live.overlay.as_mut() {
             o.update(&scene);
         }
@@ -545,6 +549,7 @@ impl App {
             "ink_tool": self.live.ink.tool.id(),
             "ink_strokes": self.live.ink.strokes.len(),
             "page": page,
+            "show": self.show_json(),
             "layouts": crate::layout::SceneKind::ALL.iter().map(|k| serde_json::json!({"id": k.id(), "label": k.label()})).collect::<Vec<_>>(),
         })
         .to_string()
@@ -851,14 +856,18 @@ impl App {
                     _ => {}
                 }
             }
-            other => self.toast(format!("Điều khiển từ xa: lệnh lạ \"{other}\"")),
+            other => {
+                if !self.show_remote(&c) {
+                    self.toast(format!("Điều khiển từ xa: lệnh lạ \"{other}\""));
+                }
+            }
         }
     }
 
 }
 
 /// op=on|off|toggle (also 1/0, start/stop) applied to the current value
-fn want(op: Option<&str>, now: bool) -> bool {
+pub(super) fn want(op: Option<&str>, now: bool) -> bool {
     match op {
         Some("on" | "1" | "true" | "start") => true,
         Some("off" | "0" | "false" | "stop") => false,

@@ -33,6 +33,7 @@ mod status;
 mod tiles;
 mod vcam;
 mod titles;
+mod show;
 use live::Live;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -97,6 +98,7 @@ enum Dock {
     Remote,
     Replay,
     Ptz,
+    Show,
 }
 
 /// a running input: its processes/captures
@@ -2121,6 +2123,7 @@ impl App {
             Dock::Overlay => self.overlay_dock(ui),
             Dock::Replay => self.replay_dock(ui),
             Dock::Ptz => self.ptz_dock(ui),
+            Dock::Show => self.show_dock(ui),
             Dock::Settings => {
                 let s = &mut self.state.settings;
                 ui.horizontal(|ui| {
@@ -2548,6 +2551,7 @@ impl App {
             let remote_on = self.live_remote_on();
             for (dock, icon, label, tip) in [
                 (Dock::Overlay, icons::Icon::Layers, "Lớp phủ", "Logo, giờ, lịch âm, thời tiết, tỷ số, tên khách, chữ chạy, đồng hồ"),
+                (Dock::Show, icons::Icon::Chat, "Tương tác", "Bình luận khán giả, bình chọn, bốc thăm, màn hình chờ, slate khẩn cấp"),
                 (Dock::Live, icons::Icon::Live, "Livestream", "Phát lên YouTube, Facebook, TikTok, RTMP và gửi vào OBS"),
                 (Dock::Record, icons::Icon::Record, "Ghi hình", "Thư mục lưu, bitrate"),
                 (Dock::Replay, icons::Icon::Timer, "Replay", "Phát lại chậm: đánh dấu pha bóng, phát lại 25–100 %, đổi góc máy"),

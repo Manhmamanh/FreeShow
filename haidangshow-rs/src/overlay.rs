@@ -17,6 +17,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 mod titles;
+mod show;
+pub use show::{countdown_text, plain_text, platform_color, platform_label, Comment, Countdown, LuckyDraw, Poll, PollOption, Show, Slate, DRAW_SPIN_SECS};
 pub use titles::{preview as title_preview, TitleDesign};
 
 use tiny_skia::{BlendMode, Color, FillRule, GradientStop, LineCap, LineJoin, Paint, Path, PathBuilder, Pixmap, PixmapPaint, Point, RadialGradient, Rect, SpreadMode, Stroke, Transform};
@@ -817,11 +819,13 @@ pub struct Scene {
     pub ink: Ink,
     /// name plates of the people in a scene layout: name, box (0..1)
     pub tags: Vec<(String, [f32; 4])>,
+    /// comment, countdown page, poll, lucky draw, slate (drawn over everything)
+    pub show: Show,
 }
 
 impl Scene {
     pub fn visible(&self) -> bool {
-        self.overlays.any() || self.ink.visible() || !self.tags.is_empty()
+        self.overlays.any() || self.ink.visible() || !self.tags.is_empty() || self.show.any()
     }
 }
 
@@ -1030,6 +1034,7 @@ fn tick_text(s: &Scene, now: f64, c: LocalTime) -> String {
         t += "|";
         t += &s.match_clock.match_display(&o.score, now);
     }
+    t += &s.show.tick(now);
     t
 }
 
@@ -1201,7 +1206,7 @@ impl Painter {
                 self.shown.remove(name);
             }
         }
-        self.entering(now) || (o.ticker.enabled && !o.ticker.text.trim().is_empty()) || !s.ink.trail.is_empty()
+        self.entering(now) || (o.ticker.enabled && !o.ticker.text.trim().is_empty()) || !s.ink.trail.is_empty() || s.show.animating(now)
     }
 
     fn entering(&self, now: f64) -> bool {
@@ -1374,6 +1379,9 @@ impl Painter {
             self.draw_ticker(&mut pm, o, now, ticker_h);
         }
         self.draw_ink(&mut pm, &scene.ink, now, &scene.overlays.lower.style.font);
+        if scene.show.any() {
+            self.draw_show(&mut pm, &scene.show, &o.lower.style.font, now, o.lower.enabled);
+        }
         // premultiplied: the GPU un-premultiplies (PixelFormat::RgbaPremul)
         pm.take()
     }
@@ -2293,7 +2301,7 @@ mod tests {
         ink.strokes.push(InkStroke { text: "Doanh thu tăng 32%\nso với Q2".into(), ..InkStroke::new(Tool::Text, [0xff, 0xd6, 0x00], 6.0, vec![[0.66, 0.5]]) });
         ink.tool = Tool::Laser;
         ink.cursor = Some([0.7, 0.5]);
-        Scene { overlays: o, timer: TimerRun::default(), match_clock: TimerRun { started: None, accumulated: 1395.0 }, weather: Some(Weather { temp_c: 28.4, code: 2, humidity: 70.0, wind_kmh: 8.0 }), ink, tags: vec![("Nguyễn Văn An".into(), [0.52, 0.2, 0.97, 0.8])] }
+        Scene { overlays: o, timer: TimerRun::default(), match_clock: TimerRun { started: None, accumulated: 1395.0 }, weather: Some(Weather { temp_c: 28.4, code: 2, humidity: 70.0, wind_kmh: 8.0 }), ink, tags: vec![("Nguyễn Văn An".into(), [0.52, 0.2, 0.97, 0.8])], show: Show::default() }
     }
 
     #[test]
@@ -2311,6 +2319,36 @@ mod tests {
         assert!(at(5, 715) > 200, "ticker");
         if std::env::var("OVERLAY_PNG").is_ok() {
             image::RgbaImage::from_raw(1280, 720, data).unwrap().save(std::env::var("OVERLAY_PNG").unwrap()).unwrap();
+        }
+    }
+
+    #[test]
+    fn show_graphics_render() {
+        let now = 100.0;
+        let comment = Comment { id: 1, name: "Trần Minh Thư".into(), text: "Cho em hỏi thủ tục cầm đồ xe máy cần mang theo giấy tờ gì ạ? Em ở Cầu Giấy, Hà Nội, chiều nay qua được không ạ, cảm ơn chương trình rất nhiều".into(), platform: "facebook".into(), donation: "50.000đ".into() };
+        let mut poll = Poll::default();
+        for v in ["1", "1", "2", "3", "3", "3"] {
+            poll.vote(v);
+        }
+        let draw = LuckyDraw { title: "Quay số trúng thưởng".into(), names: vec!["Nguyễn Văn An".into(), "Lê Thị Bình".into(), "Phạm Cường".into()], start: now - 10.0, winner: 1 };
+        let cases: Vec<(&str, Show)> = vec![
+            ("comment", Show { comment: Some(comment), comment_at: 0.0, ..Default::default() }),
+            ("countdown", Show { countdown: Some((Countdown::default(), now + 272.0)), ..Default::default() }),
+            ("poll", Show { poll: Some(poll), ..Default::default() }),
+            ("draw", Show { draw: Some(draw), ..Default::default() }),
+            ("slate", Show { slate: Some(Slate::default()), ..Default::default() }),
+        ];
+        for (name, show) in cases {
+            let mut p = Painter::new(1280, 720);
+            let s = Scene { show, ..Default::default() };
+            assert!(s.visible());
+            p.animating(&s, now);
+            let data = p.render(&s, now, local_now());
+            let lit = data.chunks(4).filter(|px| px[3] > 0).count();
+            assert!(lit > 20_000, "{name} draws something");
+            if let Ok(dir) = std::env::var("OVERLAY_DIR") {
+                image::RgbaImage::from_raw(1280, 720, data).unwrap().save(format!("{dir}/show-{name}.png")).unwrap();
+            }
         }
     }
 

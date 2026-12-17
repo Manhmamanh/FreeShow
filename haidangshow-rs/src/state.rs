@@ -482,6 +482,9 @@ pub struct Settings {
     pub fit_blur_all: bool,
     /// preset files opened or saved lately, newest first (at most 10)
     pub recent_presets: Vec<String>,
+    /// Social Stream Ninja session for audience comments (stays on this machine)
+    #[serde(default)]
+    pub ssn_session: String,
 }
 
 impl Default for Settings {
@@ -515,6 +518,7 @@ impl Default for Settings {
             ui_fps: 30,
             fit_blur_all: false,
             recent_presets: vec![],
+            ssn_session: String::new(),
         }
     }
 }
@@ -541,6 +545,43 @@ pub struct MixerState {
     /// audio buses A–G (mix-minus, headphones, a second recorder…)
     #[serde(default)]
     pub buses: [AudioBus; crate::audio::BUSES],
+    /// countdown page, slate, poll and lucky draw texts
+    #[serde(default)]
+    pub show: ShowSettings,
+}
+
+/// texts of the live show graphics (what is on air lives in the app, not here)
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ShowSettings {
+    pub countdown: crate::overlay::Countdown,
+    pub slate: crate::overlay::Slate,
+    /// the poll being prepared (votes are counted on the one on air)
+    pub poll: crate::overlay::Poll,
+    pub draw_title: String,
+    /// lucky draw entries, one per line
+    pub draw_names: String,
+    /// take the winner out of the list after each draw
+    pub draw_remove_winner: bool,
+    /// show a comment as soon as it arrives (else pick it from the list)
+    pub comment_auto: bool,
+    /// seconds a comment stays on air (0 = until hidden)
+    pub comment_secs: f32,
+}
+
+impl Default for ShowSettings {
+    fn default() -> Self {
+        Self {
+            countdown: Default::default(),
+            slate: Default::default(),
+            poll: Default::default(),
+            draw_title: "Bốc thăm may mắn".into(),
+            draw_names: String::new(),
+            draw_remove_winner: true,
+            comment_auto: false,
+            comment_secs: 12.0,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -573,7 +614,7 @@ impl Default for SceneSettings {
 
 impl Default for MixerState {
     fn default() -> Self {
-        Self { inputs: vec![], preview: None, program: None, transition: TransitionKind::Fade, transition_ms: 800, pips: Default::default(), master_volume: 1.0, settings: Settings::default(), next_id: 1, overlays: Default::default(), scene: Default::default(), trans: Default::default(), buses: Default::default() }
+        Self { inputs: vec![], preview: None, program: None, transition: TransitionKind::Fade, transition_ms: 800, pips: Default::default(), master_volume: 1.0, settings: Settings::default(), next_id: 1, overlays: Default::default(), scene: Default::default(), trans: Default::default(), buses: Default::default(), show: Default::default() }
     }
 }
 
@@ -636,6 +677,7 @@ impl MixerState {
         }
         p.settings.remote_key.clear();
         p.settings.recent_presets.clear();
+        p.settings.ssn_session.clear();
         p
     }
 
@@ -652,6 +694,7 @@ impl MixerState {
         s.remote_enabled = mine.remote_enabled;
         s.remote_port = mine.remote_port;
         s.remote_key = mine.remote_key.clone();
+        s.ssn_session = mine.ssn_session.clone();
         s.record_folder = mine.record_folder.clone();
         s.output_display = mine.output_display;
         s.ui_scale = mine.ui_scale;
@@ -803,11 +846,13 @@ mod tests {
         let mut here = MixerState::default();
         here.settings.stream.targets[0].key = "SECRET".into();
         here.settings.remote_key = "abc".into();
+        here.settings.ssn_session = "ssn-secret".into();
         here.settings.record_folder = Some("/rec".into());
         here.add_input("Cam", InputKind::Camera, "0");
         let preset = here.to_preset();
         assert!(preset.settings.stream.targets.iter().all(|t| t.key.is_empty()));
         assert!(preset.settings.remote_key.is_empty());
+        assert!(preset.settings.ssn_session.is_empty());
 
         // another event: other sources, 9:16; this machine's keys and folders stay
         let mut event = MixerState::default();
@@ -820,6 +865,7 @@ mod tests {
         assert_eq!((here.settings.width, here.settings.height), (1080, 1920));
         assert_eq!(here.settings.stream.targets[0].key, "SECRET");
         assert_eq!(here.settings.remote_key, "abc");
+        assert_eq!(here.settings.ssn_session, "ssn-secret");
         assert_eq!(here.settings.record_folder.as_deref(), Some("/rec"));
         for i in 0..12 {
             here.remember_preset(&format!("/p/{i}.hds"));

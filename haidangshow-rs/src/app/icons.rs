@@ -22,6 +22,7 @@ pub(super) enum Icon {
     Image,
     Screen,
     Iso,
+    Chat,
 }
 
 fn arc(center: Pos2, r: f32, from: f32, to: f32) -> Vec<Pos2> {
@@ -131,6 +132,15 @@ pub(super) fn paint_icon(p: &egui::Painter, r: Rect, icon: Icon, c: Color32) {
         Icon::Iso => {
             for (x, y) in [(-0.22, -0.18), (0.22, -0.18), (-0.22, 0.18), (0.22, 0.18)] {
                 p.rect_stroke(Rect::from_center_size(at(x, y), Vec2::new(s * 0.36, s * 0.28)), s * 0.04, st, StrokeKind::Middle);
+            }
+        }
+        Icon::Chat => {
+            // speech bubble with a tail and three dots
+            let b = Rect::from_center_size(at(0.0, -0.06), Vec2::new(s * 0.84, s * 0.58));
+            p.rect_stroke(b, s * 0.14, st, StrokeKind::Middle);
+            p.add(egui::Shape::line(vec![at(-0.2, 0.23), at(-0.28, 0.42), at(-0.02, 0.23)], st));
+            for x in [-0.18, 0.0, 0.18] {
+                p.circle_filled(at(x, -0.06), s * 0.05, c);
             }
         }
     }
