@@ -35,6 +35,35 @@ Trình chiếu slide và lời bài hát vẫn dùng app Haidangshow cũ.
 | 9 | **PTZ VISCA over IP** (Sony UDP 52381, TCP 5678, UDP 1259): bàn di chuyển, zoom, lấy nét, 8 preset; **MIDI** (APC mini, nanoKONTROL, X-Touch…) gán nút kiểu "học" | Chân trang → PTZ / MIDI |
 | 10 | **Camera ảo**: Program qua NDI → *NDI Virtual Input* thành webcam cho Zoom/Meet/Teams; tiếng qua bus sang BlackHole | Nút Camera ảo trên đầu |
 
+## Tính năng mới (đợt 2)
+| Tính năng | Dùng ở đâu |
+|---|---|
+| **Phím Stream Deck "tên kế tiếp"**, đồng hồ âm lượng trong **MultiView**, **preset PTZ theo từng nguồn**, tally kiểu vMix (TCP 8099) | Stream Deck / MultiView / PTZ |
+| **Trễ tiếng từng kênh** (0–1000 ms, khớp tiếng với hình) và **nghe trước PFL** trên tai nghe | Audio Mixer → FX / PFL dưới fader |
+| **Trả hình cho khách mời**: khách thấy Program + nghe mix-minus (không nghe lại tiếng mình) | Bật ở từng khách mời |
+| **Bàn tương tác**: bình luận khán giả (Social Stream Ninja hoặc gõ tay / API), chọn 1 bình luận lên hình | Chân trang → Tương tác → Bình luận |
+| **Bình chọn** trên màn hình (khán giả gõ 1/2/3 hoặc A/B/C trong chat) và **bốc thăm may mắn** (quay tên, tự bỏ người đã trúng) | Tương tác → Bình chọn / Bốc thăm |
+| **Màn hình chờ** đếm ngược theo phút hoặc **đến giờ** (vd 19:30) | Tương tác → Màn hình chờ |
+| **Bản dọc 9:16 song song**: ghi file và/hoặc phát TikTok/Reels/Shorts cùng lúc với bản ngang, kéo khung cắt khi đang chạy | Ghi hình → *Bản dọc 9:16 song song* |
+| **Macro** (chuỗi lệnh có thời gian chờ) + **lịch hẹn giờ** (chạy 1 lần hoặc hằng ngày); **Alt/⌥ + 1…9** chạy macro | Tương tác → Macro & hẹn giờ |
+| **An toàn sóng**: nút **SLATE** (màn hình tạm dừng, ⌘⇧S), **tự chuyển nguồn dự phòng** khi camera mất tín hiệu, **checklist trước khi lên sóng** | Nút SLATE trên đầu; Tương tác → An toàn sóng; chuột phải ô nguồn → Nguồn dự phòng |
+| **Graphic OGraf** (chuẩn EBU, `.ograf.json`): dùng như template HTML cho Tên khách, có nút bước tiếp và hành động riêng của graphic. Mẫu: `examples/ograf-lower-third/` | Lớp phủ → Tên khách → 🌐 Template HTML → chọn file `.ograf.json` |
+| **Tách nền AI không cần phông xanh** (Apple Vision, macOS 12+): Nhanh / Cân bằng / Đẹp nhất, ngưỡng cắt, mềm viền; dùng chung với chroma key, chỉnh màu | FX / Key → *Tách nền AI* |
+
+Lệnh API mới (`http://IP:8090/api/cmd?k=MÃ&action=…`):
+
+| action | Tham số |
+|---|---|
+| `comment` | `op=add&name=&text=&platform=` (thêm `&show=1` để lên hình) · `op=show|latest|next|hide|clear` |
+| `poll` | `op=vote&choice=1` · `op=close|reset|on|off|toggle` |
+| `draw` | `op=start|hide` |
+| `countdown` | `op=on&minutes=5` hoặc `op=on&until=19:30` · `op=add&minutes=1` (cộng thêm khi đang chạy) · `op=off` |
+| `slate` | `op=on|off|toggle` |
+| `macro` | `n=1` hoặc `name=Mở màn` · `op=stop` |
+| `template` | `op=next|reload` · `op=action&id=ID` (hành động OGraf) |
+
+Bình luận trực tiếp từ YouTube/Facebook/TikTok: cài Social Stream Ninja (extension), bật *Enable remote API control* và *Send chat messages to API server*, dán session ID (hoặc cả link dock) vào ô *Session ID* ở thẻ Bình luận.
+
 ## Thêm nguồn (7 tab)
 Bấm **+ Thêm nguồn** (hoặc kéo-thả file vào cửa sổ):
 
@@ -342,6 +371,7 @@ FFmpeg đóng gói không có SRT, nên dùng UDP/NDI để vào OBS.
 - Livestream đã test thật với máy chủ RTMP + đầu nhận UDP cục bộ (Linux, x264); chưa phát thử lên YouTube/Facebook/TikTok thật và chưa chạy VideoToolbox trên Mac.
 - Bàn diễn giả iPad đã test bằng giả lập iPad Pro (Chromium); chưa thử Safari + Apple Pencil thật.
 - Chưa kết nối trực tiếp vào phòng Zoom bằng Zoom SDK (dùng NDI hoặc quay cửa sổ như trên).
+- Đợt 2: tách nền AI chỉ có trên macOS 12+ và mới chạy thử trong CI (máy mac ảo, ảnh tổng hợp), chưa thử với camera thật; bình luận Social Stream Ninja đã test với máy chủ giả lập, chưa nối vào phiên thật; bản dọc 9:16 mới test bằng x264 trên Linux; phím Alt/⌥ + số chưa thử trên bàn phím Mac thật.
 - NDI, quay cửa sổ, nhận diện màn hình và thời tiết chưa thử trên máy thật (container build là Linux, không có Internet ra ngoài) — cần anh test và báo lỗi.
 
 ## Dev
