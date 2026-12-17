@@ -118,12 +118,14 @@ struct Running {
     web: Option<WebPage>,
     window: Option<WindowCapture>,
     ndi: Option<ndi::Receiver>,
+    /// background removed by AI (quality level it runs at)
+    matte: Option<(u8, crate::matte::Matte)>,
     error: Option<String>,
 }
 
 impl Running {
     fn new(key: String) -> Self {
-        Self { key, picture: None, player: None, mic: None, guest: None, doc: None, web: None, window: None, ndi: None, error: None }
+        Self { key, picture: None, player: None, mic: None, guest: None, doc: None, web: None, window: None, ndi: None, matte: None, error: None }
     }
 
     /// what to show over the picture (text, colour); None when all is fine
@@ -586,6 +588,36 @@ impl App {
                 } else if matches!(input.kind, InputKind::Camera | InputKind::Image | InputKind::Video | InputKind::Stream) {
                     // the camera reconnected on its own / the picture finished loading
                     run.error = None;
+                }
+            }
+            // background removal without a green screen: the compositor gets the cut-out picture
+            let pm = &input.fx.person;
+            let want = pm.enabled && run.picture.is_some() && crate::matte::available();
+            match (&run.matte, want) {
+                (Some((q, _)), true) if *q == pm.quality => {}
+                (_, true) => {
+                    use crate::vision::Quality;
+                    let quality = match pm.quality {
+                        0 => Quality::Fast,
+                        2 => Quality::Accurate,
+                        _ => Quality::Balanced,
+                    };
+                    let m = crate::matte::Matte::start(run.picture.clone().unwrap(), quality, crate::matte::MatteParams { cutoff: pm.cutoff, softness: pm.softness });
+                    self.shared.sources.lock().unwrap().insert(input.id, m.source.clone());
+                    run.matte = Some((pm.quality, m));
+                }
+                (Some(_), false) => {
+                    run.matte = None;
+                    if let Some(p) = &run.picture {
+                        self.shared.sources.lock().unwrap().insert(input.id, p.clone());
+                    }
+                }
+                (None, false) => {}
+            }
+            if let Some((_, m)) = &run.matte {
+                m.set_params(crate::matte::MatteParams { cutoff: pm.cutoff, softness: pm.softness });
+                if let Some(e) = m.error() {
+                    run.error = Some(e);
                 }
             }
             // document page: the state is the authority (kept across restarts)
@@ -2112,6 +2144,23 @@ impl App {
                 let fx = &mut input.fx;
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
+                        ui.checkbox(&mut fx.person.enabled, RichText::new("Tách nền AI (không cần phông xanh)").strong())
+                            .on_hover_text("Nhận diện người bằng Apple Vision và xoá nền phía sau. Hợp với camera quay 1–2 người, nền không cần màu đặc biệt.");
+                        if fx.person.enabled {
+                            if !crate::matte::available() {
+                                ui.label(RichText::new("Cần macOS 12 trở lên").small().color(WARN));
+                            }
+                            ui.horizontal(|ui| {
+                                ui.label("Chất lượng:");
+                                for (q, name, tip) in [(0u8, "Nhanh", "Nhẹ máy, viền thô hơn"), (1, "Cân bằng", "Khuyên dùng"), (2, "Đẹp nhất", "Viền tóc mịn, tốn CPU/GPU, có thể trễ")] {
+                                    ui.selectable_value(&mut fx.person.quality, q, name).on_hover_text(tip);
+                                }
+                            });
+                            ui.add(egui::Slider::new(&mut fx.person.cutoff, 0.05..=0.9).text("Ngưỡng cắt"));
+                            ui.add(egui::Slider::new(&mut fx.person.softness, 0.0..=0.6).text("Mềm viền"));
+                            ui.label(RichText::new("Có thể bật cùng chroma key và chỉnh màu.").small().color(MUTED));
+                        }
+                        ui.add_space(6.0);
                         ui.checkbox(&mut fx.chroma.enabled, RichText::new("Tách nền (Chroma key)").strong());
                         ui.horizontal(|ui| {
                             ui.label("Màu nền:");

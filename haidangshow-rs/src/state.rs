@@ -74,9 +74,30 @@ impl Default for Chroma {
     }
 }
 
+/// background removal without a green screen (AI person segmentation, macOS)
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PersonMatte {
+    pub enabled: bool,
+    /// 0 fast, 1 balanced, 2 accurate
+    pub quality: u8,
+    /// mask level under which a pixel is background (0-1)
+    pub cutoff: f32,
+    /// soft edge width (0-1)
+    pub softness: f32,
+}
+
+impl Default for PersonMatte {
+    fn default() -> Self {
+        Self { enabled: false, quality: 1, cutoff: 0.35, softness: 0.3 }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Fx {
     pub chroma: Chroma,
+    #[serde(default)]
+    pub person: PersonMatte,
     pub brightness: f32,
     pub contrast: f32,
     pub saturation: f32,
@@ -92,7 +113,7 @@ pub struct Fx {
 
 impl Default for Fx {
     fn default() -> Self {
-        Self { chroma: Chroma::default(), brightness: 0.0, contrast: 1.0, saturation: 1.0, gamma: 1.0, hue: 0.0, temperature: 0.0, lut_path: None, lut_intensity: 1.0 }
+        Self { chroma: Chroma::default(), person: PersonMatte::default(), brightness: 0.0, contrast: 1.0, saturation: 1.0, gamma: 1.0, hue: 0.0, temperature: 0.0, lut_path: None, lut_intensity: 1.0 }
     }
 }
 

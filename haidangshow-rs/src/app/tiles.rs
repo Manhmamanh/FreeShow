@@ -195,7 +195,7 @@ impl App {
                             if input.kind == InputKind::Guest && ui.small_button("QR").on_hover_text("Mã QR & link mời khách").clicked() {
                                 self.open_add(AddTab::Guest);
                             }
-                            if input.kind.has_picture() && ui.small_button(if input.fx.is_active() { "FX*" } else { "FX" }).on_hover_text("Tách nền, chỉnh màu, LUT").clicked() {
+                            if input.kind.has_picture() && ui.small_button(if input.fx.is_active() || input.fx.person.enabled { "FX*" } else { "FX" }).on_hover_text("Tách nền, chỉnh màu, LUT").clicked() {
                                 self.fx_input = Some(id);
                                 self.dock = Dock::Fx;
                             }
