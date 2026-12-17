@@ -23,6 +23,7 @@ pub(super) enum ShowTab {
     Draw,
     Countdown,
     Slate,
+    Macros,
 }
 
 #[derive(Default)]
@@ -120,9 +121,18 @@ impl App {
         let mut c = self.state.show.countdown.clone();
         if let Some(m) = minutes {
             c.minutes = m;
+            c.until.clear();
             self.state.show.countdown.minutes = m;
         }
-        let end = now_secs() + (c.minutes.max(0.0) * 60.0) as f64;
+        let secs = match crate::state::parse_clock(&c.until) {
+            // until a clock time today (already past: zero)
+            Some((h, m)) => {
+                let t = crate::overlay::local_now();
+                ((h as i64 * 3600 + m as i64 * 60) - (t.hour * 3600 + t.min * 60 + t.sec)).max(0) as f64
+            }
+            None => (c.minutes.max(0.0) * 60.0) as f64,
+        };
+        let end = now_secs() + secs;
         self.live.desk.show.countdown = Some((c, end));
     }
 
@@ -250,6 +260,9 @@ impl App {
             },
             "countdown" => {
                 let minutes = c.get("minutes").and_then(|m| m.replace(',', ".").parse::<f32>().ok());
+                if let Some(u) = c.get("until") {
+                    self.state.show.countdown.until = u.trim().to_string();
+                }
                 match op.unwrap_or("toggle") {
                     "add" => {
                         if let Some((_, end)) = self.live.desk.show.countdown.as_mut() {
@@ -270,6 +283,7 @@ impl App {
                 let on = want(op, self.slate_on());
                 self.set_slate(on);
             }
+            "macro" => self.macro_remote(c),
             _ => return false,
         }
         true
@@ -307,6 +321,7 @@ impl App {
                 (ShowTab::Draw, "Bốc thăm", d.show.draw.is_some()),
                 (ShowTab::Countdown, "Màn hình chờ", d.show.countdown.is_some()),
                 (ShowTab::Slate, "Slate khẩn cấp", d.show.slate.is_some()),
+                (ShowTab::Macros, "Macro & hẹn giờ", false),
             ];
             for (tab, label, on_air) in tabs {
                 let mut look = icons::Pill::tab(self.live.desk.tab == tab);
@@ -326,6 +341,7 @@ impl App {
             ShowTab::Draw => self.desk_draw(ui),
             ShowTab::Countdown => self.desk_countdown(ui),
             ShowTab::Slate => self.desk_slate(ui),
+            ShowTab::Macros => self.desk_macros(ui),
         });
     }
 
@@ -608,7 +624,13 @@ impl App {
                         ui.add(egui::TextEdit::singleline(&mut c.done_text).desired_width(340.0));
                         ui.end_row();
                         ui.label("Đếm từ");
-                        ui.add(egui::Slider::new(&mut c.minutes, 0.5..=60.0).step_by(0.5).suffix(" phút"));
+                        ui.add_enabled(crate::state::parse_clock(&c.until).is_none(), egui::Slider::new(&mut c.minutes, 0.5..=60.0).step_by(0.5).suffix(" phút"));
+                        ui.end_row();
+                        ui.label("hoặc đến giờ");
+                        ui.horizontal(|ui| {
+                            ui.add(egui::TextEdit::singleline(&mut c.until).desired_width(70.0).hint_text("19:30"));
+                            ui.label(RichText::new("để trống = đếm theo số phút").small().color(MUTED));
+                        });
                         ui.end_row();
                     });
                     ui.add_space(6.0);
@@ -652,7 +674,7 @@ impl App {
                     if ui.add(egui::Button::new(RichText::new(label).size(17.0).strong().color(Color32::WHITE)).fill(fill).min_size(egui::vec2(450.0, 44.0))).clicked() {
                         self.set_slate(!on);
                     }
-                    ui.label(RichText::new("Phím tắt: Ctrl+Shift+S (bật / tắt). Âm thanh vẫn chạy — kéo Master xuống nếu cần tắt tiếng.").small().color(MUTED));
+                    ui.label(RichText::new("Phím tắt: Cmd+Shift+S (Windows/Linux: Ctrl+Shift+S) bật / tắt. Âm thanh vẫn chạy — kéo Master xuống nếu cần tắt tiếng.").small().color(MUTED));
                 });
             });
         });

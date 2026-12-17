@@ -34,6 +34,7 @@ mod tiles;
 mod vcam;
 mod titles;
 mod show;
+mod macros;
 mod vertical;
 use live::Live;
 use std::collections::{HashMap, HashSet};
@@ -224,6 +225,7 @@ pub struct App {
     return_error: Option<Instant>,
     /// 9:16 copy recorded / streamed beside the program
     vertical: vertical::VerticalOut,
+    macros: macros::Macros,
     ndi_out_key: String,
     ndi_out_error: Option<(String, Instant)>,
     displays: Vec<Display>,
@@ -349,6 +351,7 @@ impl App {
             guest_returns: HashMap::new(),
             return_error: None,
             vertical: Default::default(),
+            macros: Default::default(),
             ndi_out_key: String::new(),
             ndi_out_error: None,
             displays: output::displays(),
@@ -1116,7 +1119,8 @@ impl App {
         }
         let keys = [egui::Key::Num1, egui::Key::Num2, egui::Key::Num3, egui::Key::Num4, egui::Key::Num5, egui::Key::Num6, egui::Key::Num7, egui::Key::Num8, egui::Key::Num9];
         let (pressed, shift, space, cut, ftb, page, help) = ctx.input(|i| {
-            let n = keys.iter().position(|k| i.key_pressed(*k));
+            // Alt + number runs a macro (below), not a source
+            let n = if i.modifiers.alt || i.modifiers.command { None } else { keys.iter().position(|k| i.key_pressed(*k)) };
             // presentation clickers send arrows / page up-down
             let page = if i.key_pressed(egui::Key::ArrowRight) || i.key_pressed(egui::Key::PageDown) || i.key_pressed(egui::Key::ArrowDown) {
                 1
@@ -1129,6 +1133,22 @@ impl App {
         });
         if help {
             self.help_open = !self.help_open;
+        }
+        // Alt/Option + number: by the physical key (Option+2 types "™" on a Mac)
+        let (macro_key, slate_key) = ctx.input(|i| {
+            let m = i.events.iter().find_map(|e| match e {
+                egui::Event::Key { key, physical_key, pressed: true, repeat: false, modifiers } if modifiers.alt && !modifiers.command => keys.iter().position(|k| Some(*k) == *physical_key || *k == *key),
+                _ => None,
+            });
+            (m, i.modifiers.command && i.modifiers.shift && i.key_pressed(egui::Key::S))
+        });
+        if let Some(m) = macro_key {
+            self.run_macro(m);
+        }
+        if slate_key {
+            let on = !self.slate_on();
+            self.set_slate(on);
+            self.toast(if on { "Slate khẩn cấp: BẬT" } else { "Slate khẩn cấp: tắt" });
         }
         if !self.live.tools_open && ctx.input(|i| i.key_pressed(egui::Key::L) && !i.modifiers.command) {
             let all = crate::layout::SceneKind::ALL;
@@ -2359,6 +2379,8 @@ impl App {
                     ("← → / PgUp PgDn", "Đổi trang tài liệu đang lên sóng (bút trình chiếu)"),
                     ("L", "Đổi bố cục kế tiếp (khi thanh bút ✏ đang đóng)"),
                     ("M / R", "Replay: đánh dấu / phát lại lần đánh dấu cuối"),
+                    ("Alt (⌥) + 1 – 9", "Chạy macro 1 – 9 (tab Tương tác › Macro)"),
+                    ("Cmd/Ctrl + Shift + S", "Bật / tắt slate khẩn cấp"),
                     ("T-bar", "Kéo hết cỡ là xong; lần sau kéo ngược lại để chuyển tiếp"),
                     ("Nhấp đúp ô nguồn", "Lên sóng ngay"),
                     ("Chuột phải ô nguồn", "Đổi tên, FX, PiP, tự chuyển trang, xoá…"),
@@ -2712,6 +2734,7 @@ impl eframe::App for App {
         self.keyboard(ctx);
         self.tool_keys(ctx);
         self.sync_live();
+        self.sync_macros();
         self.update_audio();
         self.push_plan();
         self.sync_textures(frame);

@@ -68,11 +68,13 @@ pub struct Countdown {
     pub done_text: String,
     /// minutes the countdown starts from
     pub minutes: f32,
+    /// count down to this clock time ("19:30") instead; empty = use `minutes`
+    pub until: String,
 }
 
 impl Default for Countdown {
     fn default() -> Self {
-        Self { title: "Chương trình sắp bắt đầu".into(), subtitle: "Cảm ơn quý vị đã chờ đợi".into(), done_text: "Bắt đầu ngay bây giờ".into(), minutes: 5.0 }
+        Self { title: "Chương trình sắp bắt đầu".into(), subtitle: "Cảm ơn quý vị đã chờ đợi".into(), done_text: "Bắt đầu ngay bây giờ".into(), minutes: 5.0, until: String::new() }
     }
 }
 

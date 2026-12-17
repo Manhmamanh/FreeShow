@@ -552,6 +552,81 @@ pub struct MixerState {
     /// countdown page, slate, poll and lucky draw texts
     #[serde(default)]
     pub show: ShowSettings,
+    /// named step lists run with one key (Alt+1…9), from the deck or at a set time
+    #[serde(default)]
+    pub macros: Vec<Macro>,
+    #[serde(default)]
+    pub schedule: Vec<ScheduleItem>,
+}
+
+/// one step of a macro: wait, then a LAN API command (the same `action` + parameters)
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MacroStep {
+    /// seconds to wait before this step
+    pub wait: f32,
+    pub action: String,
+    /// "key=value&key=value"
+    pub params: String,
+}
+
+impl MacroStep {
+    pub fn new(wait: f32, action: &str, params: &str) -> Self {
+        Self { wait, action: action.into(), params: params.into() }
+    }
+
+    pub fn param_pairs(&self) -> Vec<(String, String)> {
+        self.params
+            .split('&')
+            .filter_map(|kv| {
+                let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
+                let k = k.trim();
+                (!k.is_empty()).then(|| (k.to_string(), v.trim().to_string()))
+            })
+            .collect()
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Macro {
+    pub name: String,
+    pub steps: Vec<MacroStep>,
+}
+
+impl Macro {
+    /// seconds from start to the last step
+    pub fn length(&self) -> f32 {
+        self.steps.iter().map(|s| s.wait.max(0.0)).sum()
+    }
+}
+
+/// run a macro at a clock time (today only, or every day)
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ScheduleItem {
+    pub enabled: bool,
+    /// "HH:MM" local time
+    pub time: String,
+    /// macro name
+    pub run: String,
+    pub daily: bool,
+    /// day it last ran ("YYYY-MM-DD"), so it runs once per day even after a restart
+    pub last_run: String,
+}
+
+impl Default for ScheduleItem {
+    fn default() -> Self {
+        Self { enabled: true, time: "19:30".into(), run: String::new(), daily: false, last_run: String::new() }
+    }
+}
+
+/// "19:30", "7:05", "19h30", "19.30" → (hour, minute)
+pub fn parse_clock(t: &str) -> Option<(u32, u32)> {
+    let t = t.trim().to_lowercase();
+    let (h, m) = t.split_once([':', 'h', '.']).unwrap_or((t.as_str(), "0"));
+    let (h, m): (u32, u32) = (h.trim().parse().ok()?, if m.trim().is_empty() { 0 } else { m.trim().parse().ok()? });
+    (h < 24 && m < 60).then_some((h, m))
 }
 
 /// texts of the live show graphics (what is on air lives in the app, not here)
@@ -618,7 +693,7 @@ impl Default for SceneSettings {
 
 impl Default for MixerState {
     fn default() -> Self {
-        Self { inputs: vec![], preview: None, program: None, transition: TransitionKind::Fade, transition_ms: 800, pips: Default::default(), master_volume: 1.0, settings: Settings::default(), next_id: 1, overlays: Default::default(), scene: Default::default(), trans: Default::default(), buses: Default::default(), show: Default::default() }
+        Self { inputs: vec![], preview: None, program: None, transition: TransitionKind::Fade, transition_ms: 800, pips: Default::default(), master_volume: 1.0, settings: Settings::default(), next_id: 1, overlays: Default::default(), scene: Default::default(), trans: Default::default(), buses: Default::default(), show: Default::default(), macros: vec![], schedule: vec![] }
     }
 }
 

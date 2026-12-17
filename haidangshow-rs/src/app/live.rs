@@ -550,6 +550,7 @@ impl App {
             "ink_strokes": self.live.ink.strokes.len(),
             "page": page,
             "show": self.show_json(),
+            "macros": self.macros_json(),
             "layouts": crate::layout::SceneKind::ALL.iter().map(|k| serde_json::json!({"id": k.id(), "label": k.label()})).collect::<Vec<_>>(),
         })
         .to_string()
@@ -771,8 +772,7 @@ impl App {
             }
             // mute&n=input number [&op=on|off|toggle]  (on = muted)
             "mute" => {
-                let n = c.get("n").and_then(|n| n.parse::<usize>().ok()).unwrap_or(0);
-                if let Some(i) = n.checked_sub(1).and_then(|i| self.state.inputs.get_mut(i)) {
+                if let Some(i) = self.input_index(&c).and_then(|i| self.state.inputs.get_mut(i)) {
                     i.muted = want(c.get("op"), i.muted);
                 }
             }
@@ -792,8 +792,7 @@ impl App {
             "auto" => self.take(self.state.transition),
             "ftb" => self.fade_to_black(),
             "preview" | "program" => {
-                let n: usize = c.get("n").and_then(|n| n.parse().ok()).unwrap_or(0);
-                if let Some(id) = n.checked_sub(1).and_then(|i| self.state.inputs.get(i)).map(|i| i.id) {
+                if let Some(id) = self.input_index(&c).and_then(|i| self.state.inputs.get(i)).map(|i| i.id) {
                     self.set_preview(id);
                     if c.action == "program" {
                         // tr=auto: with the chosen transition (presenter page), else a cut
@@ -876,6 +875,16 @@ pub(super) fn want(op: Option<&str>, now: bool) -> bool {
 }
 
 impl App {
+    /// the input a command means: n=position (1-based) or name=its name (any case)
+    pub(super) fn input_index(&self, c: &Command) -> Option<usize> {
+        if let Some(n) = c.get("n").and_then(|n| n.trim().parse::<usize>().ok()) {
+            return n.checked_sub(1).filter(|i| *i < self.state.inputs.len());
+        }
+        let name = c.get("name")?.trim().to_lowercase();
+        let names: Vec<String> = self.state.inputs.iter().map(|i| i.name.trim().to_lowercase()).collect();
+        names.iter().position(|n| *n == name).or_else(|| names.iter().position(|n| n.starts_with(&name)))
+    }
+
     /// change the page of the document on air (else the one in preview)
     pub(super) fn page_on_air(&mut self, delta: i32) {
         let is_doc = |id: Option<u32>| id.filter(|id| self.state.input(*id).is_some_and(|i| i.kind == InputKind::Document));
