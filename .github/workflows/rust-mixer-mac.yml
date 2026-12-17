@@ -3,6 +3,8 @@ name: Haidangshow Mixer (Rust) macOS build
 # Builds the native Rust mixer (haidangshow-rs) as an ad-hoc signed .app inside a .dmg,
 # with a static FFmpeg bundled in Contents/Resources. Attached to the "rust-mixer-latest" pre-release
 # only from feature/rust-mixer; build/* branches produce the .dmg as a workflow artifact only.
+# The .dmg is published (artifact HaidangshowMixer-macOS-arm64 / release) only once the tests on
+# the x64 runner have passed: the "publish" job needs every macOS job.
 on:
   push:
     branches:
@@ -16,6 +18,8 @@ on:
 
 permissions:
   contents: write
+  # the publish job removes the untested intermediate .dmg artifact
+  actions: write
 
 concurrency:
   group: rust-mixer-mac-${{ github.ref }}
@@ -120,28 +124,14 @@ jobs:
           hdiutil create -volname "Haidangshow Mixer" -srcfolder dist -ov -format UDZO "HaidangshowMixer-${{ matrix.arch }}.dmg"
           ls -la *.dmg
 
+      # not for download: the publish job hands it out after the tests passed
       - uses: actions/upload-artifact@v4
         if: matrix.publish
         with:
-          name: HaidangshowMixer-macOS-${{ matrix.arch }}
+          name: untested-dmg-${{ matrix.arch }}
           path: haidangshow-rs/HaidangshowMixer-${{ matrix.arch }}.dmg
           if-no-files-found: error
-          retention-days: 14
-
-      - name: Attach .dmg to the rust-mixer-latest pre-release
-        if: matrix.publish && github.ref == 'refs/heads/feature/rust-mixer'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          NOTES="Haidangshow Mixer bản Rust gốc (egui + wgpu + FFmpeg), chưa notarize. Sau khi cài, chạy: xattr -cr \"/Applications/Haidangshow Mixer.app\""
-          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release create "$RELEASE_TAG" --prerelease --target "$GITHUB_SHA" \
-              --title "Haidangshow Mixer – Rust (test build)" --notes "$NOTES" || true
-          fi
-          for attempt in 1 2 3 4; do
-            gh release upload "$RELEASE_TAG" "HaidangshowMixer-${{ matrix.arch }}.dmg" --clobber && break
-            echo "upload failed (attempt $attempt), retrying"; sleep $((attempt * 10))
-          done
+          retention-days: 1
 
       - name: Report log tail as annotations
         if: failure()
@@ -152,4 +142,46 @@ jobs:
           for c in chunk_*; do
             msg=$(awk 'BEGIN{ORS="%0A"} {print}' "$c")
             echo "::error title=Build log (${{ matrix.arch }}) ${c#chunk_}::$msg"
+          done
+
+  # runs only when every macOS job (the arm64 build and the x64 tests) succeeded
+  publish:
+    name: Publish .dmg (tests passed)
+    needs: mac
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: untested-dmg-arm64
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HaidangshowMixer-macOS-arm64
+          path: HaidangshowMixer-arm64.dmg
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Remove the intermediate artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for id in $(gh api "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/artifacts" --jq '.artifacts[] | select(.name | startswith("untested-dmg-")) | .id'); do
+            gh api -X DELETE "repos/${{ github.repository }}/actions/artifacts/$id" || true
+          done
+
+      - name: Attach .dmg to the rust-mixer-latest pre-release
+        if: github.ref == 'refs/heads/feature/rust-mixer'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          NOTES="Haidangshow Mixer bản Rust gốc (egui + wgpu + FFmpeg), chưa notarize. Sau khi cài, chạy: xattr -cr \"/Applications/Haidangshow Mixer.app\""
+          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" --prerelease --target "$GITHUB_SHA" \
+              --title "Haidangshow Mixer – Rust (test build)" --notes "$NOTES" || true
+          fi
+          for attempt in 1 2 3 4; do
+            gh release upload "$RELEASE_TAG" "HaidangshowMixer-arm64.dmg" --clobber && break
+            echo "upload failed (attempt $attempt), retrying"; sleep $((attempt * 10))
           done

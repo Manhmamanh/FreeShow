@@ -28,6 +28,8 @@ pub(super) struct Replay {
     angle: Option<u32>,
     /// program before the replay went on air
     return_to: Option<u32>,
+    /// the operator's preview before the replay went on air, given back afterwards
+    preview_before: Option<u32>,
     on_air: bool,
     /// mark being played, its angle
     playing: Option<(usize, u32)>,
@@ -73,6 +75,18 @@ impl App {
         }
         if ended && !self.replay.on_air {
             self.replay.playing = None;
+        }
+        // back from the replay: the operator's own preview again instead of the replay source,
+        // unless another source was picked meanwhile
+        if !self.replay.on_air && self.transition.is_none() && self.replay.preview_before.is_some() {
+            let me = self.replay_input();
+            if me.is_none() || self.state.program != me {
+                if let Some(prev) = self.replay.preview_before.take() {
+                    if self.state.preview == me && self.state.input(prev).is_some() && self.state.program != Some(prev) {
+                        self.state.preview = Some(prev);
+                    }
+                }
+            }
         }
     }
 
@@ -124,6 +138,7 @@ impl App {
         self.replay.playing = Some((idx.unwrap_or(usize::MAX), angle));
         if rs.auto_cut && self.state.program != Some(me) && self.transition.is_none() {
             self.replay.return_to = self.state.program;
+            self.replay.preview_before = self.state.preview.filter(|p| *p != me);
             self.state.preview = Some(me);
             let kind = if self.state.transition == TransitionKind::Cut { TransitionKind::Fade } else { self.state.transition };
             self.take(kind);

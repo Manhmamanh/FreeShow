@@ -204,6 +204,8 @@ pub struct App {
     /// sound cards (for the buses)
     out_devices: Vec<String>,
     dock: Dock,
+    /// PiP slot being edited in the PiP / layout dock
+    pip_sel: usize,
     fx_input: Option<u32>,
     path_input: String,
     guest_name: String,
@@ -334,6 +336,7 @@ impl App {
             cue_level: 0.0,
             out_devices: vec![],
             dock: Dock::None,
+            pip_sel: 0,
             fx_input: None,
             path_input: String::new(),
             guest_name: String::new(),
@@ -933,6 +936,18 @@ impl App {
         if value >= 0.999 {
             self.tbar_flip = !self.tbar_flip;
             self.finish_transition();
+        }
+    }
+
+    /// letting go of the handle next to an end finishes (or takes back) the pull: the last pixel
+    /// of a mouse drag rarely lands exactly on the end, which left the picture at 99 %
+    pub(super) fn tbar_release(&mut self) {
+        let Some(t) = self.transition.as_ref().filter(|t| t.auto.is_none()) else { return };
+        let end = if self.tbar_flip { 0.0 } else { 1.0 };
+        if t.progress >= 0.97 {
+            self.on_tbar(end);
+        } else if t.progress <= 0.03 {
+            self.on_tbar(1.0 - end);
         }
     }
 
@@ -1921,6 +1936,9 @@ impl App {
                 self.on_tbar(nv);
             }
         }
+        if resp.drag_stopped() {
+            self.tbar_release();
+        }
         let p = ui.painter();
         p.rect_filled(rect, 8.0, BG);
         p.rect_stroke(rect, 8.0, Stroke::new(1.0_f32, BORDER), StrokeKind::Inside);
@@ -2116,18 +2134,7 @@ impl App {
                     });
                 });
             }
-            Dock::Pip => {
-                egui::ScrollArea::both().auto_shrink([false, true]).show(ui, |ui| {
-                    ui.horizontal_top(|ui| {
-                        ui.vertical(|ui| {
-                            ui.set_width(560.0);
-                            self.scene_panel(ui);
-                        });
-                        ui.add_space(8.0);
-                        ui.vertical(|ui| self.pip_panel(ui));
-                    });
-                });
-            }
+            Dock::Pip => self.pip_dock(ui),
             Dock::Fx => {
                 let ids: Vec<(u32, String)> = self.state.inputs.iter().filter(|i| i.kind.has_picture()).map(|i| (i.id, i.name.clone())).collect();
                 ui.horizontal(|ui| {
@@ -2362,6 +2369,7 @@ impl App {
         self.transition = None;
         self.playing.clear();
         self.state.apply_preset(preset);
+        self.refresh_data_after_preset();
         self.state.remember_preset(&path.to_string_lossy());
         self.toast(format!("Đã mở preset: {}", path.file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()));
         self.preset_path = Some(path);
@@ -2545,95 +2553,194 @@ impl App {
         }
     }
 
-    /// the four picture-in-picture slots, one card each
-    fn pip_panel(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            icons::section_title(ui, icons::Icon::Pip, "Hình trong hình (PiP)", "tối đa 4 khung đè lên Program");
-            if self.state.pips.iter().any(|p| p.is_some()) && ui.add(egui::Button::new(RichText::new("Xoá tất cả").small()).corner_radius(12)).clicked() {
-                self.state.pips = Default::default();
-            }
-        });
-        ui.add_space(4.0);
+    /// PiP / layout dock. Wide: layout | PiP slots | the chosen slot's settings, side by side;
+    /// narrower: layout | slots over settings; narrow: everything in one column. Each column
+    /// scrolls up and down on its own, so a short dock cuts nothing off and never scrolls sideways.
+    fn pip_dock(&mut self, ui: &mut egui::Ui) {
         let names: Vec<(u32, String)> = self.state.inputs.iter().filter(|i| i.kind.has_picture()).map(|i| (i.id, i.name.clone())).collect();
-        let target = (self.state.settings.width, self.state.settings.height);
-        for row in [[0usize, 1], [2, 3]] {
-            ui.horizontal_top(|ui| {
-                for slot in row {
-                    let set = self.state.pips[slot].is_some();
-                    let on = self.state.pips[slot].as_ref().is_some_and(|p| p.enabled);
-                    egui::Frame::new()
-                        .fill(PANEL2.gamma_multiply(if set { 0.8 } else { 0.45 }))
-                        .stroke(Stroke::new(1.0_f32, if on { ACCENT } else { BORDER }))
-                        .corner_radius(10)
-                        .inner_margin(egui::Margin::symmetric(12, 10))
-                        .show(ui, |ui| ui.vertical(|ui| {
-                            ui.set_width(380.0);
-                            ui.horizontal(|ui| {
-                                let badge = egui::Button::new(RichText::new(format!("{}", slot + 1)).strong().color(Color32::WHITE)).fill(if on { ACCENT } else { BORDER }).corner_radius(6).min_size(egui::vec2(24.0, 24.0));
-                                ui.add_enabled(false, badge);
-                                let current = self.state.pips[slot].as_ref().and_then(|p| names.iter().find(|(id, _)| *id == p.input_id)).map(|(_, n)| n.clone()).unwrap_or_else(|| "Chọn nguồn…".into());
-                                egui::ComboBox::from_id_salt(("pip", slot)).width(190.0).selected_text(truncate(&current, 26)).show_ui(ui, |ui| {
-                                    for (id, name) in &names {
-                                        if ui.selectable_label(false, name).clicked() {
-                                            self.state.pips[slot] = Some(crate::state::Pip::preset(*id, slot));
-                                        }
-                                    }
-                                });
-                                let mut remove = false;
-                                if let Some(p) = self.state.pips[slot].as_mut() {
-                                    live::switch(ui, &mut p.enabled).on_hover_text("Hiện / ẩn PiP này");
-                                    remove = ui.add(egui::Button::new(RichText::new("×").color(Color32::WHITE)).fill(PGM.gamma_multiply(0.85)).corner_radius(12).min_size(egui::vec2(24.0, 24.0))).on_hover_text("Bỏ PiP này").clicked();
-                                }
-                                if remove {
-                                    self.state.pips[slot] = None;
-                                }
-                            });
-                            let Some(p) = self.state.pips[slot].as_mut() else {
-                                ui.label(RichText::new("Trống — chọn camera, slide hoặc khách mời").small().color(MUTED));
-                                return;
-                            };
-                            ui.add_space(2.0);
-                            ui.horizontal_wrapped(|ui| {
-                                ui.spacing_mut().item_spacing.x = 4.0;
-                                if scene::shape_chips(ui, &mut p.shape, true) {
-                                    keep_pip_inside(p, target);
-                                }
-                            });
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new("Góc nhanh").small().color(MUTED));
-                                for (label, tip, right, bottom) in [("↖", "Trên trái", false, false), ("↗", "Trên phải", true, false), ("↙", "Dưới trái", false, true), ("↘", "Dưới phải", true, true)] {
-                                    if ui.add(egui::Button::new(label).corner_radius(6).min_size(egui::vec2(30.0, 24.0))).on_hover_text(tip).clicked() {
-                                        let (w, h) = crate::layout::pip_size(p, target);
-                                        p.x = if right { 97.0 - w * 100.0 } else { 3.0 };
-                                        p.y = if bottom { 96.0 - h * 100.0 } else { 4.0 };
-                                    }
-                                }
-                                ui.label(RichText::new("Viền").small().color(MUTED));
-                                ui.color_edit_button_rgb(&mut p.border_color);
-                            });
-                            egui::Grid::new(("pip-grid", slot)).num_columns(4).spacing(egui::vec2(8.0, 4.0)).show(ui, |ui| {
-                                ui.spacing_mut().slider_width = 110.0;
-                                let lab = |ui: &mut egui::Ui, t: &str| ui.label(RichText::new(t).small().color(MUTED));
-                                lab(ui, "Ngang X");
-                                ui.add(egui::Slider::new(&mut p.x, 0.0..=100.0).fixed_decimals(0).suffix("%"));
-                                lab(ui, "Dọc Y");
-                                ui.add(egui::Slider::new(&mut p.y, 0.0..=100.0).fixed_decimals(0).suffix("%"));
-                                ui.end_row();
-                                lab(ui, "Cỡ");
-                                ui.add(egui::Slider::new(&mut p.w, 5.0..=100.0).fixed_decimals(0).suffix("%"));
-                                lab(ui, "Viền");
-                                ui.add(egui::Slider::new(&mut p.border, 0.0..=20.0).fixed_decimals(0));
-                                ui.end_row();
-                                if !matches!(p.shape, crate::state::PipShape::Circle | crate::state::PipShape::Diamond) {
-                                    lab(ui, "Bo góc");
-                                    ui.add(egui::Slider::new(&mut p.radius, 0.0..=60.0).fixed_decimals(0));
-                                    ui.end_row();
-                                }
-                            });
-                        }));
+        self.pip_sel = self.pip_sel.min(PIP_SLOTS - 1);
+        let full = ui.available_rect_before_wrap();
+        let shares: &[f32] = if full.width() >= 1180.0 {
+            &[0.44, 0.23, 0.33]
+        } else if full.width() >= 820.0 {
+            &[0.5, 0.5]
+        } else {
+            &[1.0]
+        };
+        let gap = 24.0;
+        let usable = full.width() - gap * (shares.len() - 1) as f32;
+        let mut x = full.left();
+        let mut cols = Vec::with_capacity(shares.len());
+        for share in shares {
+            cols.push(egui::Rect::from_min_size(egui::pos2(x, full.top()), egui::vec2(usable * share, full.height())));
+            x += usable * share + gap;
+        }
+        for pair in cols.windows(2) {
+            ui.painter().vline((pair[0].right() + pair[1].left()) / 2.0, full.y_range(), Stroke::new(1.0_f32, BORDER));
+        }
+        let n = cols.len();
+        for (i, r) in cols.into_iter().enumerate() {
+            let mut col = ui.new_child(egui::UiBuilder::new().max_rect(r).layout(egui::Layout::top_down(egui::Align::Min)));
+            egui::ScrollArea::vertical().id_salt(("pip-dock", n, i)).auto_shrink([false, false]).show(&mut col, |ui| {
+                ui.set_width(ui.available_width() - 10.0);
+                match (n, i) {
+                    (1, _) => {
+                        self.scene_panel(ui);
+                        ui.add_space(4.0);
+                        ui.separator();
+                        ui.add_space(4.0);
+                        self.pip_list(ui, &names, false);
+                        ui.add_space(8.0);
+                        self.pip_editor(ui, &names);
+                    }
+                    (_, 0) => self.scene_panel(ui),
+                    (2, _) => {
+                        self.pip_list(ui, &names, false);
+                        ui.add_space(8.0);
+                        self.pip_editor(ui, &names);
+                    }
+                    (_, 1) => self.pip_list(ui, &names, true),
+                    _ => self.pip_editor(ui, &names),
                 }
             });
         }
+        ui.allocate_rect(full, Sense::hover());
+    }
+
+    /// the four picture-in-picture slots, one short row each; `beside` = the settings are in the next column
+    fn pip_list(&mut self, ui: &mut egui::Ui, names: &[(u32, String)], beside: bool) {
+        ui.horizontal(|ui| {
+            icons::section_title(ui, icons::Icon::Pip, "Hình trong hình (PiP)", "");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if self.state.pips.iter().any(|p| p.is_some()) && ui.add(egui::Button::new(RichText::new("Xoá tất cả").small()).corner_radius(12)).on_hover_text("Bỏ cả 4 PiP").clicked() {
+                    self.state.pips = Default::default();
+                }
+            });
+        });
+        let hint = if beside { "Tối đa 4 khung đè lên Program · bấm một dòng để chỉnh ở bên phải" } else { "Tối đa 4 khung đè lên Program · bấm một dòng để chỉnh ở dưới" };
+        ui.label(RichText::new(hint).small().color(MUTED));
+        ui.add_space(6.0);
+        for slot in 0..PIP_SLOTS {
+            self.pip_row(ui, slot, names);
+            ui.add_space(4.0);
+        }
+    }
+
+    /// one PiP slot: number, source, on/off, remove; a click on the row picks it for editing
+    fn pip_row(&mut self, ui: &mut egui::Ui, slot: usize, names: &[(u32, String)]) {
+        let set = self.state.pips[slot].is_some();
+        let on = self.state.pips[slot].as_ref().is_some_and(|p| p.enabled);
+        let chosen = self.pip_sel == slot;
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 36.0), Sense::click());
+        let fill = if chosen { PANEL2 } else if resp.hovered() { PANEL2.gamma_multiply(0.7) } else { PANEL2.gamma_multiply(0.4) };
+        ui.painter().rect(rect, 8.0, fill, Stroke::new(1.0_f32, if chosen { ACCENT } else { BORDER }), StrokeKind::Inside);
+        let inner = rect.shrink2(egui::vec2(8.0, 4.0));
+        let mut row = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::left_to_right(egui::Align::Center)));
+        row.spacing_mut().item_spacing.x = 8.0;
+        let mut pick = resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
+        let badge = egui::Button::new(RichText::new(format!("{}", slot + 1)).strong().color(Color32::WHITE)).fill(if on { ACCENT } else { BORDER }).corner_radius(6).min_size(egui::vec2(26.0, 26.0));
+        pick |= row.add(badge).on_hover_text("Chỉnh PiP này").clicked();
+        // the source list takes what the switch and the remove button leave (the same width on
+        // every row, so the lists line up whether a slot is set or not)
+        let controls = 34.0 + 26.0 + 2.0 * 8.0;
+        let combo_w = (inner.width() - 26.0 - 8.0 - controls - 24.0).max(80.0);
+        let current = self.state.pips[slot].as_ref().and_then(|p| names.iter().find(|(id, _)| *id == p.input_id)).map(|(_, n)| n.clone());
+        let shown = match &current {
+            Some(n) => RichText::new(truncate(n, 40)).color(TEXT),
+            None if set => RichText::new("(nguồn đã bị xoá)").color(WARN),
+            None => RichText::new("Chọn nguồn…").color(MUTED),
+        };
+        let combo = egui::ComboBox::from_id_salt(("pip", slot)).width(combo_w).selected_text(shown).show_ui(&mut row, |ui| {
+            if names.is_empty() {
+                ui.label(RichText::new("Chưa có camera, slide hay khách mời").color(MUTED));
+            }
+            for (id, name) in names {
+                let now = self.state.pips[slot].as_ref().is_some_and(|p| p.input_id == *id);
+                if ui.selectable_label(now, name).clicked() {
+                    self.state.pips[slot] = Some(crate::state::Pip::preset(*id, slot));
+                    pick = true;
+                }
+            }
+        });
+        pick |= combo.response.clicked();
+        let mut remove = false;
+        if let Some(p) = self.state.pips[slot].as_mut() {
+            live::switch(&mut row, &mut p.enabled).on_hover_text("Hiện / ẩn PiP này");
+            remove = row.add(egui::Button::new(RichText::new("×").color(Color32::WHITE)).fill(PGM.gamma_multiply(0.85)).corner_radius(13).min_size(egui::vec2(26.0, 26.0))).on_hover_text("Bỏ PiP này").clicked();
+        }
+        if remove {
+            self.state.pips[slot] = None;
+        }
+        if pick {
+            self.pip_sel = slot;
+        }
+    }
+
+    /// outline, place, size and border of the chosen PiP slot
+    fn pip_editor(&mut self, ui: &mut egui::Ui, names: &[(u32, String)]) {
+        let slot = self.pip_sel;
+        let target = (self.state.settings.width, self.state.settings.height);
+        let name = self.state.pips[slot].as_ref().and_then(|p| names.iter().find(|(id, _)| *id == p.input_id)).map(|(_, n)| truncate(n, 32));
+        icons::section_title(ui, icons::Icon::Gear, &format!("Chỉnh PiP {}", slot + 1), "");
+        let sub = match (&name, self.state.pips[slot].is_some()) {
+            (Some(n), _) => format!("{n} · khung, vị trí, cỡ, viền"),
+            (None, true) => "nguồn của PiP này đã bị xoá — chọn nguồn khác".to_string(),
+            (None, false) => "đang trống".to_string(),
+        };
+        ui.label(RichText::new(sub).small().color(MUTED));
+        ui.add_space(6.0);
+        let Some(p) = self.state.pips[slot].as_mut() else {
+            ui.label(RichText::new(format!("Chọn camera, slide hoặc khách mời ở dòng số {} để bật PiP này.", slot + 1)).color(MUTED));
+            return;
+        };
+        const EDIT_LABEL: f32 = 70.0;
+        scene::form_row_w(ui, "Khung", EDIT_LABEL, |ui| {
+            if scene::shape_chips(ui, &mut p.shape, true) {
+                keep_pip_inside(p, target);
+            }
+        });
+        scene::form_row_w(ui, "Góc nhanh", EDIT_LABEL, |ui| {
+            for (label, tip, right, bottom) in [("↖", "Trên trái", false, false), ("↗", "Trên phải", true, false), ("↙", "Dưới trái", false, true), ("↘", "Dưới phải", true, true)] {
+                if ui.add(egui::Button::new(label).corner_radius(6).min_size(egui::vec2(32.0, 26.0))).on_hover_text(tip).clicked() {
+                    let (w, h) = crate::layout::pip_size(p, target);
+                    p.x = if right { 97.0 - w * 100.0 } else { 3.0 };
+                    p.y = if bottom { 96.0 - h * 100.0 } else { 4.0 };
+                }
+            }
+        });
+        // X and Y share a row; size, corners and border get a row each with a longer slider
+        let pair_w = ((ui.available_width() - EDIT_LABEL - 2.0 * 18.0 - 2.0 * 56.0 - 6.0 * 6.0) / 2.0).clamp(60.0, 150.0);
+        let single_w = (ui.available_width() - EDIT_LABEL - 18.0 - 56.0 - 40.0 - 4.0 * 6.0).clamp(80.0, 260.0);
+        // a short fixed-width tag in front of each slider, so the sliders line up row to row
+        let tag = |ui: &mut egui::Ui, t: &str| {
+            let (r, _) = ui.allocate_exact_size(egui::vec2(18.0, 20.0), Sense::hover());
+            ui.painter().text(r.left_center(), egui::Align2::LEFT_CENTER, t, egui::FontId::proportional(11.5), MUTED);
+        };
+        scene::form_row_w(ui, "Vị trí", EDIT_LABEL, |ui| {
+            ui.spacing_mut().slider_width = pair_w;
+            tag(ui, "X");
+            ui.add(egui::Slider::new(&mut p.x, 0.0..=100.0).fixed_decimals(0).suffix("%")).on_hover_text("Ngang: % từ mép trái");
+            tag(ui, "Y");
+            ui.add(egui::Slider::new(&mut p.y, 0.0..=100.0).fixed_decimals(0).suffix("%")).on_hover_text("Dọc: % từ mép trên");
+        });
+        scene::form_row_w(ui, "Cỡ", EDIT_LABEL, |ui| {
+            ui.spacing_mut().slider_width = single_w;
+            tag(ui, "");
+            ui.add(egui::Slider::new(&mut p.w, 5.0..=100.0).fixed_decimals(0).suffix("%")).on_hover_text("Bề ngang, % khung Program");
+        });
+        if !matches!(p.shape, crate::state::PipShape::Circle | crate::state::PipShape::Diamond) {
+            scene::form_row_w(ui, "Bo góc", EDIT_LABEL, |ui| {
+                ui.spacing_mut().slider_width = single_w;
+                tag(ui, "");
+                ui.add(egui::Slider::new(&mut p.radius, 0.0..=60.0).fixed_decimals(0)).on_hover_text("Bo góc (px)");
+            });
+        }
+        scene::form_row_w(ui, "Viền", EDIT_LABEL, |ui| {
+            ui.spacing_mut().slider_width = single_w;
+            tag(ui, "");
+            ui.add(egui::Slider::new(&mut p.border, 0.0..=20.0).fixed_decimals(0)).on_hover_text("Độ dày viền (px)");
+            ui.color_edit_button_rgb(&mut p.border_color).on_hover_text("Màu viền");
+        });
     }
 
     fn footer(&mut self, ui: &mut egui::Ui) {

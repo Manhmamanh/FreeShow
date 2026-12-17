@@ -4,6 +4,8 @@ use eframe::egui;
 
 fn main() -> eframe::Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
+    // headless browsers / temporary profiles left by a run that crashed or was force quit
+    std::thread::spawn(haidangshow::web::clean_stale_profiles);
     let options = eframe::NativeOptions {
         // our logo in the Dock / taskbar (without it eframe shows its own "e" icon)
         viewport: egui::ViewportBuilder::default()

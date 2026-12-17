@@ -326,8 +326,8 @@ pub fn parse_xml(text: &str) -> Result<Table, String> {
 
 /// the child tag of the root that repeats most (a generic XML list)
 fn repeated_tag(text: &str) -> Option<String> {
-    // (tag, count) in order of first appearance: on a tie the outer record tag comes first
-    let mut counts: Vec<(String, usize)> = vec![];
+    // (tag, count, has child elements) in order of first appearance
+    let mut counts: Vec<(String, usize, bool)> = vec![];
     let mut rest = text;
     while let Some(i) = rest.find('<') {
         rest = &rest[i + 1..];
@@ -336,13 +336,29 @@ fn repeated_tag(text: &str) -> Option<String> {
         }
         let end = rest.find(|c: char| c.is_whitespace() || c == '>' || c == '/').unwrap_or(rest.len());
         let name = &rest[..end];
-        match counts.iter_mut().find(|(k, _)| k == name) {
-            Some((_, n)) => *n += 1,
-            None => counts.push((name.to_string(), 1)),
+        if name.is_empty() {
+            continue;
+        }
+        // a record holds fields: after its start tag (not self-closing) comes another start tag
+        let kids = rest.find('>').is_some_and(|gt| !rest[..gt].ends_with('/') && {
+            let after = rest[gt + 1..].trim_start();
+            after.starts_with('<') && after[1..].starts_with(|c: char| c.is_alphabetic() || c == '_')
+        });
+        match counts.iter_mut().find(|(k, _, _)| k == name) {
+            Some((_, n, k)) => {
+                *n += 1;
+                *k |= kids;
+            }
+            None => counts.push((name.to_string(), 1, kids)),
         }
     }
-    let best = counts.iter().map(|(_, n)| *n).max().filter(|n| *n > 1)?;
-    counts.into_iter().find(|(_, n)| *n == best).map(|(k, _)| k)
+    // the most repeated tag that holds fields (a field such as <title> can repeat as often or
+    // more), then any repeated tag; on a tie the outer one, which comes first
+    let pick = |need_kids: bool| {
+        let best = counts.iter().filter(|(_, n, k)| *n > 1 && (*k || !need_kids)).map(|(_, n, _)| *n).max()?;
+        counts.iter().find(|(_, n, k)| *n == best && (*k || !need_kids)).map(|(t, _, _)| t.clone())
+    };
+    pick(true).or_else(|| pick(false))
 }
 
 fn read_excel(path: &Path, sheet: &str) -> Result<Table, String> {
@@ -460,6 +476,9 @@ impl Feed {
             self.table = None;
             self.error = None;
             self.loaded_at = None;
+            // a fresh slot: a read still running for the old source (a link typed letter by
+            // letter) cannot land here after the new one
+            self.slot = Default::default();
             self.start();
         }
         let refresh = ds.refresh > 0.0 && self.loaded_at.is_some_and(|t| t.elapsed().as_secs_f32() > ds.refresh.max(5.0));
@@ -595,6 +614,14 @@ mod tests {
         let t = parse_xml(generic).unwrap();
         assert_eq!(t.rows.len(), 2);
         assert_eq!(t.cell(1, 0), "Bình");
+        // a field repeated more often than the records (a title for the list and for each record)
+        let titled = "<list><title>Đội hình</title><player>\n <title>An</title><no>7</no></player><player><title>Bình</title><no>9</no></player></list>";
+        let t = parse_xml(titled).unwrap();
+        assert_eq!(t.rows.len(), 2);
+        assert_eq!((t.cell(1, 0), t.cell(1, 1)), ("Bình", "9"));
+        // a plain list of values still works
+        let t = parse_xml("<names><name>An</name><name>Bình</name></names>").unwrap();
+        assert_eq!(t.column(0), vec!["An", "Bình"]);
     }
 
     #[test]

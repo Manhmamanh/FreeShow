@@ -273,7 +273,7 @@ const TALLY_HTML: &str = r##"<!doctype html>
 html,body{height:100%;background:#0b1220;color:#fff;overflow:hidden}
 #one{position:fixed;inset:0;display:none;flex-direction:column;align-items:center;justify-content:center;gap:2vh;transition:background .15s;text-align:center;padding:4vw}
 #one.pgm{background:#e5293f}#one.pvw{background:#14a058}#one.off{background:#111827}
-#state{font-size:min(22vw,22vh);font-weight:900;letter-spacing:.04em;line-height:1}
+#state{font-size:min(16vw,22vh);font-weight:900;letter-spacing:.04em;line-height:1;white-space:nowrap;max-width:100%}
 #name{font-size:min(8vw,7vh);font-weight:700;opacity:.95}
 #hint{position:fixed;bottom:max(12px,env(safe-area-inset-bottom));left:0;right:0;text-align:center;font-size:13px;opacity:.6}
 #pick{padding:18px;max-width:760px;margin:auto}

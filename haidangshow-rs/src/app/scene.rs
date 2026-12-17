@@ -125,83 +125,104 @@ impl App {
         });
     }
 
-    /// "Bố cục" section at the top of the PiP dock
+    /// "Bố cục" column of the PiP dock: one labelled row per setting, chips wrap inside their row
     pub(super) fn scene_panel(&mut self, ui: &mut egui::Ui) {
-        super::icons::section_title(ui, super::icons::Icon::Layers, "Bố cục khung hình", "diễn giả cạnh slide · khách mời · chuyển mượt");
-        ui.add_space(4.0);
-        super::icons::group(ui, "KIỂU BỐ CỤC", |ui| {
-            ui.set_width(ui.available_width());
-            self.scene_kind_chips(ui)
+        super::icons::section_title(ui, super::icons::Icon::Layers, "Bố cục khung hình", "");
+        ui.label(RichText::new("Diễn giả cạnh slide, cột / lưới khách mời, chuyển mượt · phím L: bố cục kế tiếp").small().color(MUTED));
+        ui.add_space(6.0);
+        form_row(ui, "Kiểu", |ui| {
+            for k in SceneKind::ALL {
+                if chip(ui, k.label(), self.state.scene.kind == k, kind_tip(k)) {
+                    self.set_scene(k);
+                }
+            }
         });
         let candidates: Vec<(u32, String, bool)> = self.state.inputs.iter().filter(|i| i.kind.has_picture()).map(|i| (i.id, i.name.clone(), Some(i.id) == self.state.program)).collect();
-        super::icons::group(ui, "NGƯỜI TRONG KHUNG (thứ tự = thứ tự bấm)", |ui| {
-        ui.set_width(ui.available_width());
-        ui.horizontal_wrapped(|ui| {
+        form_row(ui, "Người", |ui| {
             if candidates.is_empty() {
                 ui.label(RichText::new("chưa có camera / khách mời").color(MUTED));
             }
             for (id, name, on_program) in &candidates {
                 let pos = self.state.scene.people.iter().position(|p| p == id);
-                let mut on = pos.is_some();
                 let label = match pos {
-                    Some(n) => format!("{}. {name}", n + 1),
-                    None => name.clone(),
+                    Some(n) => format!("{}. {}", n + 1, super::truncate(name, 22)),
+                    None => super::truncate(name, 22),
                 };
-                let tip = if *on_program && self.state.scene.kind != SceneKind::Grid { "Nguồn này đang lên Program (làm nội dung) nên tạm không hiện ở ô người" } else { "Bật/tắt người này trong bố cục; thứ tự = thứ tự bấm" };
-                if ui.checkbox(&mut on, label).on_hover_text(tip).changed() {
-                    if on {
-                        if self.state.scene.people.len() >= MAX_PEOPLE {
-                            self.toast(format!("Tối đa {MAX_PEOPLE} người"));
-                        } else {
-                            self.state.scene.people.push(*id);
-                        }
-                    } else {
+                let tip = if *on_program && self.state.scene.kind != SceneKind::Grid {
+                    format!("{name}\nĐang lên Program (làm nội dung) nên tạm không hiện ở ô người")
+                } else {
+                    format!("{name}\nBấm để thêm / bỏ khỏi bố cục; số = thứ tự xếp (theo thứ tự bấm)")
+                };
+                if chip(ui, &label, pos.is_some(), &tip) {
+                    if pos.is_some() {
                         self.state.scene.people.retain(|p| p != id);
+                    } else if self.state.scene.people.len() >= MAX_PEOPLE {
+                        self.toast(format!("Tối đa {MAX_PEOPLE} người"));
+                    } else {
+                        self.state.scene.people.push(*id);
                     }
                 }
             }
         });
-        });
         let sc = &mut self.state.scene;
-        super::icons::group(ui, "HIỂN THỊ", |ui| {
-        ui.set_width(ui.available_width());
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Người ở").color(MUTED));
+        form_row(ui, "Người ở", |ui| {
             ui.selectable_value(&mut sc.people_left, true, "◀ Trái");
             ui.selectable_value(&mut sc.people_left, false, "Phải ▶");
-            ui.separator();
-            ui.label(RichText::new("Nền").color(MUTED));
+            ui.add_space(10.0);
+            ui.checkbox(&mut sc.names, "Tên dưới mỗi người");
+        });
+        form_row(ui, "Màu nền", |ui| {
             ui.color_edit_button_srgb(&mut sc.background);
             for (c, tip) in [([0x00, 0x3a, 0x70], "Xanh đậm"), ([0x0b, 0x12, 0x20], "Đen xanh"), ([0xf3, 0x70, 0x21], "Cam"), ([0xff, 0xff, 0xff], "Trắng")] {
-                let b = egui::Button::new("").fill(Color32::from_rgb(c[0], c[1], c[2])).min_size(egui::vec2(18.0, 18.0)).stroke(Stroke::new(1.0_f32, BORDER));
+                let picked = sc.background == c;
+                let b = egui::Button::new("").fill(Color32::from_rgb(c[0], c[1], c[2])).min_size(egui::vec2(22.0, 22.0)).corner_radius(6).stroke(Stroke::new(if picked { 2.0_f32 } else { 1.0 }, if picked { ACCENT } else { BORDER }));
                 if ui.add(b).on_hover_text(tip).clicked() {
                     sc.background = c;
                 }
             }
-            ui.separator();
-            ui.checkbox(&mut sc.names, "Tên dưới mỗi người");
         });
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Khung người").color(MUTED));
+        form_row(ui, "Khung người", |ui| {
             shape_chips(ui, &mut sc.people_shape, false);
         });
-        egui::Grid::new("scene-grid").num_columns(4).spacing(egui::vec2(8.0, 4.0)).show(ui, |ui| {
-            ui.spacing_mut().slider_width = 120.0;
-            ui.label(RichText::new("Bo góc").small().color(MUTED));
+        // two sliders with their value boxes, the "Viền" tag and the colour button share one row
+        let slider_w = ((ui.available_width() - FORM_LABEL - 230.0) / 2.0).clamp(70.0, 150.0);
+        form_row(ui, "Bo góc", |ui| {
+            ui.spacing_mut().slider_width = slider_w;
             ui.add(egui::Slider::new(&mut sc.radius, 0.0..=60.0).fixed_decimals(0));
+            ui.add_space(8.0);
             ui.label(RichText::new("Viền").small().color(MUTED));
-            ui.horizontal(|ui| {
-                ui.add(egui::Slider::new(&mut sc.border, 0.0..=16.0).fixed_decimals(0));
-                ui.color_edit_button_srgb(&mut sc.border_color);
-            });
-            ui.end_row();
-            ui.label(RichText::new("Thời gian chuyển").small().color(MUTED));
+            ui.add(egui::Slider::new(&mut sc.border, 0.0..=16.0).fixed_decimals(0));
+            ui.color_edit_button_srgb(&mut sc.border_color);
+        });
+        form_row(ui, "Chuyển cảnh", |ui| {
+            ui.spacing_mut().slider_width = slider_w;
             ui.add(egui::Slider::new(&mut sc.duration, 0.0..=2.0).step_by(0.1).suffix(" s"));
-            ui.end_row();
         });
-        });
-        ui.label(RichText::new("Slide / tài liệu đang lên Program sẽ nằm trong ô nội dung; CUT/AUTO vẫn chuyển trang bình thường. Phím tắt: L đổi bố cục kế tiếp.").small().color(MUTED));
+        ui.add_space(2.0);
+        ui.label(RichText::new("Slide / tài liệu đang lên Program nằm trong ô nội dung; CUT/AUTO vẫn chuyển trang bình thường.").small().color(MUTED));
     }
+}
+
+/// width of the label column of [`form_row`]
+pub(super) const FORM_LABEL: f32 = 86.0;
+
+/// a labelled row: muted label in a fixed column, the controls wrap inside the rest of the width
+pub(super) fn form_row(ui: &mut egui::Ui, label: &str, body: impl FnOnce(&mut egui::Ui)) {
+    form_row_w(ui, label, FORM_LABEL, body);
+}
+
+/// [`form_row`] with a label column `label_w` wide
+pub(super) fn form_row_w(ui: &mut egui::Ui, label: &str, label_w: f32, body: impl FnOnce(&mut egui::Ui)) {
+    ui.horizontal_top(|ui| {
+        let (r, _) = ui.allocate_exact_size(egui::vec2(label_w, ui.spacing().interact_size.y.max(28.0)), egui::Sense::hover());
+        ui.painter().with_clip_rect(r).text(r.left_center(), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(12.5), MUTED);
+        ui.vertical(|ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+                body(ui)
+            });
+        });
+    });
 }
 
 /// quick outline buttons (PiP and people boxes); `portrait` offers the upright 9:16 box

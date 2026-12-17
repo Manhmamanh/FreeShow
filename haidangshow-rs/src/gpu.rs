@@ -618,7 +618,7 @@ impl Compositor {
                 uv: l.uv,
                 style: [l.opacity, l.border, l.radius, l.clip_left],
                 border_color: [l.border_color[0], l.border_color[1], l.border_color[2], l.shape as f32],
-                target: [w as f32, h as f32, l.clip_right, 0.0],
+                target: [w as f32, h as f32, l.clip_right, l.iris],
                 extra: l.extra,
             };
             self.queue.write_buffer(&self.draw_uniforms, i as u64 * DRAW_SLOT, bytemuck::bytes_of(&u));
@@ -1016,6 +1016,14 @@ mod tests {
         let f = c.read_program_i420().unwrap();
         let top = yuv_at(&f, 36, 64, 18, 4);
         assert!(top.2 < 140, "bars are black without blur: {top:?}");
+        // IRIS on the 9:16 output: the circle stays inside the picture, the bars stay black
+        shared.plan.lock().unwrap().transition = Some(TransitionState { from: 1, to: 2, kind: TransitionKind::Iris, progress: 0.9, auto: None, opts: [0.0; 4] });
+        c.tick();
+        let f = c.read_program_i420().unwrap();
+        assert!(yuv_at(&f, 36, 64, 18, 32).1 > 200, "iris middle is blue");
+        let top = yuv_at(&f, 36, 64, 18, 4);
+        assert!(top.1 < 140 && top.2 < 140, "bars stay black during IRIS: {top:?}");
+        shared.plan.lock().unwrap().transition = None;
         shared.plan.lock().unwrap().blur_fill = [1].into_iter().collect();
         c.tick();
         let f = c.read_program_i420().unwrap();

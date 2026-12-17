@@ -825,6 +825,8 @@ impl MixerState {
         p.settings.recent_presets.clear();
         p.settings.ssn_session.clear();
         p.settings.vertical.target.key.clear();
+        // this machine's folder (it has the user name in it); opening keeps the local one
+        p.settings.record_folder = None;
         p
     }
 
@@ -1002,6 +1004,7 @@ mod tests {
         let preset = here.to_preset();
         assert!(preset.settings.stream.targets.iter().all(|t| t.key.is_empty()));
         assert!(preset.settings.remote_key.is_empty());
+        assert_eq!(preset.settings.record_folder, None);
         assert!(preset.settings.ssn_session.is_empty());
 
         // another event: other sources, 9:16; this machine's keys and folders stay

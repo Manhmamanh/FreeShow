@@ -165,20 +165,98 @@ impl Drop for WebPage {
 struct Browser {
     child: Child,
     profile: PathBuf,
+    /// closes the browser if the app itself dies without dropping this (crash, Force Quit)
+    watchdog: Option<Child>,
 }
 
 impl Drop for Browser {
     fn drop(&mut self) {
+        // the browser first, its watchdog after: when the app exits while this runs (quitting
+        // ends the async task that owns the browser half way), whichever is left still goes
         let _ = self.child.kill();
         let _ = self.child.wait();
-        let _ = std::fs::remove_dir_all(&self.profile);
+        if let Some(w) = self.watchdog.as_mut() {
+            let _ = w.kill();
+            let _ = w.wait();
+        }
+        // the browser's helper processes can still be writing for a moment
+        for _ in 0..3 {
+            if std::fs::remove_dir_all(&self.profile).is_ok() || !self.profile.exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(60));
+        }
     }
+}
+
+/// a small shell loop that closes the browser `chrome` once this app is gone, so a crash or a
+/// Force Quit does not leave a headless Chrome running in the background
+#[cfg(unix)]
+fn watchdog(chrome: u32) -> Option<Child> {
+    let app = std::process::id();
+    let script = format!("while kill -0 {app} 2>/dev/null && kill -0 {chrome} 2>/dev/null; do sleep 2; done; kill -0 {app} 2>/dev/null || kill {chrome} 2>/dev/null; exit 0");
+    Command::new("/bin/sh").arg("-c").arg(script).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().ok()
+}
+
+#[cfg(not(unix))]
+fn watchdog(_chrome: u32) -> Option<Child> {
+    None
+}
+
+const PROFILE_PREFIX: &str = "haidangshow-web-";
+
+/// browsers and temporary profiles left by an earlier run that did not shut down cleanly
+/// (crash, Force Quit): called once when the app starts
+pub fn clean_stale_profiles() {
+    let me = std::process::id();
+    let Ok(dir) = std::fs::read_dir(std::env::temp_dir()) else { return };
+    let stale: Vec<PathBuf> = dir
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            let pid = name.strip_prefix(PROFILE_PREFIX).and_then(|r| r.split('-').next()).and_then(|n| n.parse::<u32>().ok());
+            pid.is_some_and(|pid| pid != me && !process_alive(pid))
+        })
+        .collect();
+    if stale.is_empty() {
+        return;
+    }
+    #[cfg(unix)]
+    if let Ok(out) = Command::new("ps").args(["-axo", "pid=,command="]).output() {
+        let args: Vec<String> = stale.iter().map(|p| format!("--user-data-dir={}", p.display())).collect();
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            let line = line.trim_start();
+            let (pid, command) = line.split_once(' ').unwrap_or((line, ""));
+            if command.split_whitespace().any(|a| args.iter().any(|x| x == a)) {
+                if let Ok(pid) = pid.trim().parse::<i32>() {
+                    // SAFETY: plain libc call on a browser started with one of our dead profiles
+                    unsafe { libc::kill(pid, libc::SIGTERM) };
+                }
+            }
+        }
+    }
+    for p in stale {
+        let _ = std::fs::remove_dir_all(p);
+    }
+}
+
+#[cfg(unix)]
+fn process_alive(pid: u32) -> bool {
+    let Ok(pid) = i32::try_from(pid) else { return false };
+    // SAFETY: signal 0 only checks that the process exists
+    unsafe { libc::kill(pid, 0) == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM) }
+}
+
+#[cfg(not(unix))]
+fn process_alive(_pid: u32) -> bool {
+    true
 }
 
 fn launch(w: u32, h: u32, local_files: bool) -> Result<(Browser, String), String> {
     let exe = find_browser().ok_or("Cần cài Google Chrome hoặc Microsoft Edge để mở website")?;
     static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    let profile = std::env::temp_dir().join(format!("haidangshow-web-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+    let profile = std::env::temp_dir().join(format!("{PROFILE_PREFIX}{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
     let mut cmd = Command::new(&exe);
     cmd.args([
         "--headless=new",
@@ -208,7 +286,8 @@ fn launch(w: u32, h: u32, local_files: bool) -> Result<(Browser, String), String
     cmd.arg("about:blank");
     let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().map_err(|e| format!("Không mở được trình duyệt: {e}"))?;
     let stderr = child.stderr.take().unwrap();
-    let browser = Browser { child, profile };
+    let watchdog = watchdog(child.id());
+    let browser = Browser { child, profile, watchdog };
     // "DevTools listening on ws://127.0.0.1:PORT/devtools/browser/ID"
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {

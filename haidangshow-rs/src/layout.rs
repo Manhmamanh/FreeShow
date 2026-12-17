@@ -21,6 +21,9 @@ pub struct Layer {
     pub shape: u32,
     /// [r, g, b, 1] solid colour instead of the picture; [radius, 0, 0, 2] blurred picture
     pub extra: [f32; 4],
+    /// IRIS transition: only draw inside a circle at the middle of `rect`, its radius this share
+    /// (0..1] of half the diagonal of `rect`; 0 = no circle
+    pub iris: f32,
 }
 
 impl Layer {
@@ -30,7 +33,7 @@ impl Layer {
     }
 
     fn full(input: u32, rect: [f32; 4]) -> Self {
-        Self { input, rect, uv: [0.0, 0.0, 1.0, 1.0], opacity: 1.0, border: 0.0, radius: 0.0, border_color: [1.0; 3], clip_left: 0.0, clip_right: 1.0, shape: 0, extra: [0.0; 4] }
+        Self { input, rect, uv: [0.0, 0.0, 1.0, 1.0], opacity: 1.0, border: 0.0, radius: 0.0, border_color: [1.0; 3], clip_left: 0.0, clip_right: 1.0, shape: 0, extra: [0.0; 4], iris: 0.0 }
     }
 }
 
@@ -179,7 +182,7 @@ pub fn base_layers(program: Option<u32>, transition: Option<&TransitionState>, s
                 }
                 TransitionKind::Iris => {
                     layers.extend(a);
-                    layers.extend(b.map(|l| iris(l, p, target)));
+                    layers.extend(b.map(|l| iris(l, p)));
                 }
                 TransitionKind::Cube => {
                     // flat "cube": the old side folds to the left while the new side opens from the right
@@ -207,21 +210,13 @@ pub fn base_layers(program: Option<u32>, transition: Option<&TransitionState>, s
 }
 
 /// the new picture inside a circle growing from the middle (`p` 0..1)
-fn iris(mut l: Layer, p: f32, target: (u32, u32)) -> Layer {
-    let (tw, th) = (target.0.max(1) as f32, target.1.max(1) as f32);
-    // radius in px: half the diagonal at the end
-    let r = p * 0.5 * (tw * tw + th * th).sqrt();
-    let (rx, ry) = (r / tw, r / th);
-    let rect = [0.5 - rx, 0.5 - ry, 0.5 + rx, 0.5 + ry];
-    let b = l.rect;
-    let (bw, bh) = ((b[2] - b[0]).max(1e-6), (b[3] - b[1]).max(1e-6));
-    let (u0, v0, u1, v1) = (l.uv[0], l.uv[1], l.uv[2], l.uv[3]);
-    let map = |x: f32, y: f32| (u0 + (x - b[0]) / bw * (u1 - u0), v0 + (y - b[1]) / bh * (v1 - v0));
-    let (a0, a1) = map(rect[0], rect[1]);
-    let (c0, c1) = map(rect[2], rect[3]);
-    l.rect = rect;
-    l.uv = [a0, a1, c0, c1];
-    l.radius = 1.0e6;
+///
+/// The picture keeps its own rectangle and texture coordinates: the circle is a mask drawn by the
+/// shader, so it never leaves the picture (letterbox bars stay black on a 9:16 output) and stays
+/// round inside a layout's rounded content box.
+fn iris(mut l: Layer, p: f32) -> Layer {
+    // a circle of radius 0 still hides the picture (0 would mean "no circle")
+    l.iris = p.clamp(1.0e-4, 1.0);
     l
 }
 
@@ -281,7 +276,7 @@ pub fn pip_layers(pips: &[Pip], size_of: &impl Fn(u32) -> Option<(u32, u32)>, ta
         let rect = [x, y, x + w, y + h];
         let radius = if pip.shape == PipShape::Circle { 1.0e6 } else { pip.radius };
         let shape = u32::from(pip.shape == PipShape::Diamond);
-        layers.push(Layer { input: pip.input_id, rect, uv: cover_uv(size, rect, target), opacity: 1.0, border: pip.border, radius, border_color: pip.border_color, clip_left: 0.0, clip_right: 1.0, shape, extra: [0.0; 4] });
+        layers.push(Layer { input: pip.input_id, rect, uv: cover_uv(size, rect, target), opacity: 1.0, border: pip.border, radius, border_color: pip.border_color, clip_left: 0.0, clip_right: 1.0, shape, extra: [0.0; 4], iris: 0.0 });
     }
     layers
 }
@@ -555,7 +550,7 @@ pub fn scene_layers(program: Vec<Layer>, boxes: &Boxes, sc: &SceneDraw, size_of:
         let shape = sc.people_shape;
         let r = if shape == PipShape::Rect { *r } else { fit_aspect(*r, shape.aspect(), target) };
         let radius = if shape == PipShape::Circle { 1.0e6 } else { sc.radius };
-        layers.push(Layer { input: *id, rect: r, uv: cover_uv(size, r, target), opacity: 1.0, border: sc.border, radius, border_color: sc.border_color, clip_left: 0.0, clip_right: 1.0, shape: u32::from(shape == PipShape::Diamond), extra: [0.0; 4] });
+        layers.push(Layer { input: *id, rect: r, uv: cover_uv(size, r, target), opacity: 1.0, border: sc.border, radius, border_color: sc.border_color, clip_left: 0.0, clip_right: 1.0, shape: u32::from(shape == PipShape::Diamond), extra: [0.0; 4], iris: 0.0 });
     }
     layers
 }
@@ -638,6 +633,29 @@ mod tests {
         let cut = program_layers(Some(1), Some(&t(TransitionKind::Cut, 0.6)), &[], size, T);
         assert_eq!(cut.len(), 1);
         assert_eq!(cut[0].input, 2);
+    }
+
+    /// IRIS masks the new picture with a circle and keeps its rectangle: a 4:3 picture stays in its
+    /// own letterboxed area, and a layout's content box still contains it
+    #[test]
+    fn iris_keeps_the_new_picture_in_its_place() {
+        let t = |progress| TransitionState { from: 1, to: 2, kind: TransitionKind::Iris, progress, auto: None, opts: [0.0; 4] };
+        let size = |id| Some(if id == 2 { (640, 480) } else { (1920, 1080) });
+        let l = program_layers(Some(1), Some(&t(0.8)), &[], size, T);
+        assert_eq!((l[0].iris, l[1].input), (0.0, 2));
+        assert!(close(l[1].rect, [0.125, 0.0, 0.875, 1.0]), "{:?}", l[1].rect);
+        assert!(close(l[1].uv, [0.0, 0.0, 1.0, 1.0]));
+        assert!(l[1].iris > 0.0 && l[1].iris <= 1.0);
+        // the very start still hides the picture (0 would mean "no circle")
+        assert!(program_layers(Some(1), Some(&t(0.0)), &[], size, T)[1].iris > 0.0);
+        // in a content box: inside the box, with the box's corners
+        let mut boxed = l.clone();
+        place_in(&mut boxed, [0.05, 0.1, 0.65, 0.7], 18.0, 0.0, [1.0; 3]);
+        for b in &boxed {
+            assert!(b.rect[0] >= 0.05 - 1e-6 && b.rect[2] <= 0.65 + 1e-6 && b.rect[1] >= 0.1 - 1e-6 && b.rect[3] <= 0.7 + 1e-6, "{:?}", b.rect);
+            assert_eq!(b.radius, 18.0);
+        }
+        assert_eq!(boxed[1].iris, l[1].iris);
     }
 
     #[test]

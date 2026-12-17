@@ -1403,9 +1403,7 @@ impl App {
 
     /// LAN remote, phone / iPad pages, Stream Deck and OBS links (own footer tab)
     pub(super) fn remote_dock(&mut self, ui: &mut egui::Ui) {
-        icons::section_title(ui, Icon::Remote, "Điều khiển từ xa", "điện thoại, iPad, Stream Deck, Companion, OBS — cùng mạng Wi-Fi / LAN");
-        ui.add_space(6.0);
-        egui::ScrollArea::both().auto_shrink([false, true]).show(ui, |ui| self.card_remote(ui));
+        self.card_remote(ui);
     }
 
     /// the LAN remote is running
@@ -1816,96 +1814,105 @@ impl App {
         let mut copy = None;
         let mut new_key = false;
         let mut qr_page = self.live.qr_page;
+        // title line: on/off, port, new key
         ui.horizontal(|ui| {
-            switch(ui, &mut on);
-            ui.label(RichText::new(if on { "Đang bật" } else { "Đang tắt — bật để điện thoại, iPad, Stream Deck điều khiển được" }).color(if on { PVW } else { MUTED }));
-            ui.add_space(12.0);
+            icons::icon_tile(ui, Icon::Remote, 26.0, ACCENT.gamma_multiply(0.25), ACCENT.gamma_multiply(1.4));
+            ui.label(RichText::new("Điều khiển từ xa").size(15.0).strong().color(Color32::WHITE));
+            ui.add_space(14.0);
+            switch(ui, &mut on).on_hover_text("Bật / tắt điều khiển qua mạng");
+            ui.label(RichText::new(if on { "Đang bật" } else { "Đang tắt" }).strong().color(if on { PVW } else { MUTED }));
+            ui.add_space(14.0);
             ui.label(RichText::new("Cổng").small().color(MUTED));
             ui.add(egui::DragValue::new(&mut self.state.settings.remote_port).range(1024..=65000));
             if ui.button("Đổi mã").on_hover_text("Tạo mã truy cập mới (link cũ hết hiệu lực)").clicked() {
                 new_key = true;
             }
+            ui.add_space(10.0);
+            ui.add(egui::Label::new(RichText::new("điện thoại, iPad, Stream Deck, Companion, OBS — cùng mạng Wi-Fi / LAN").small().color(MUTED)).truncate());
         });
-        ui.add_space(6.0);
-        ui.horizontal_top(|ui| {
-            // pages
-            icons::group(ui, "TRANG", |ui| {
-                ui.set_width(300.0);
+        ui.add_space(8.0);
+        // below: the QR as big as the dock allows on the left; pages, link and help on the right,
+        // scrolling up and down when the dock is short
+        let body = ui.available_rect_before_wrap();
+        let side = (body.height() - 2.0).clamp(110.0, 200.0);
+        let qr_rect = egui::Rect::from_min_size(body.min, egui::vec2(side, side));
+        match &url {
+            Some(u) => {
+                let mut q = ui.new_child(egui::UiBuilder::new().max_rect(qr_rect));
+                self.qr(&mut q, u, side);
+            }
+            None => {
+                let p = ui.painter();
+                p.rect(qr_rect, 8.0, BG, Stroke::new(1.0_f32, BORDER), StrokeKind::Inside);
+                p.text(qr_rect.center(), egui::Align2::CENTER_CENTER, "QR", egui::FontId::proportional(28.0), BORDER);
+            }
+        }
+        let right = egui::Rect::from_min_max(egui::pos2(qr_rect.right() + 16.0, body.top()), body.max);
+        let mut side_ui = ui.new_child(egui::UiBuilder::new().max_rect(right).layout(egui::Layout::top_down(egui::Align::Min)));
+        egui::ScrollArea::vertical().id_salt("remote-body").auto_shrink([false, false]).show(&mut side_ui, |ui| {
+            ui.set_width(ui.available_width() - 10.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
                 for (i, (_, name, tip, icon)) in PAGES.iter().enumerate() {
                     let chosen = qr_page as usize == i;
-                    let (rect, resp) = ui.allocate_exact_size(egui::vec2(300.0, 48.0), Sense::click());
-                    let p = ui.painter();
-                    p.rect(rect, 8.0, if chosen { PANEL2 } else if resp.hovered() { PANEL } else { Color32::TRANSPARENT }, Stroke::new(1.0_f32, if chosen { ACCENT } else { Color32::TRANSPARENT }), StrokeKind::Inside);
-                    let tile = egui::Rect::from_min_size(rect.left_top() + egui::vec2(8.0, 9.0), egui::vec2(30.0, 30.0));
-                    p.rect_filled(tile, 8.0, if chosen { ACCENT } else { BORDER });
-                    icons::paint_icon(p, tile.shrink(7.0), *icon, Color32::WHITE);
-                    let pc = p.with_clip_rect(rect.shrink(2.0));
-                    pc.text(egui::pos2(tile.right() + 10.0, rect.top() + 16.0), egui::Align2::LEFT_CENTER, *name, egui::FontId::proportional(13.5), Color32::WHITE);
-                    pc.text(egui::pos2(tile.right() + 10.0, rect.top() + 33.0), egui::Align2::LEFT_CENTER, *tip, egui::FontId::proportional(10.5), MUTED);
-                    if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    let look = icons::Pill { fill: if chosen { ACCENT } else { PANEL2 }, stroke: if chosen { ACCENT } else { BORDER }, height: 28.0, size: 13.0, ..icons::Pill::tab(chosen) };
+                    if icons::pill(ui, Some(*icon), name, look).on_hover_text(*tip).clicked() {
                         qr_page = i as u8;
                     }
                 }
             });
-            // link + how to use
-            icons::group(ui, "LINK", |ui| {
-                ui.set_width(380.0);
-                match (&url, &error) {
-                    (Some(u), _) => {
-                        egui::Frame::new().fill(BG).corner_radius(6).inner_margin(8).show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.label(RichText::new(u).monospace().size(12.0).color(PVW));
+            ui.add_space(8.0);
+            match (&url, &error) {
+                (Some(u), _) => {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+                        egui::Frame::new().fill(BG).stroke(Stroke::new(1.0_f32, BORDER)).corner_radius(6).inner_margin(egui::Margin::symmetric(10, 5)).show(ui, |ui| {
+                            ui.label(RichText::new(u).monospace().size(12.5).color(PVW));
                         });
-                        ui.horizontal_wrapped(|ui| {
-                            if ui.add(egui::Button::new(RichText::new("Copy link").color(Color32::WHITE)).fill(ACCENT)).clicked() {
-                                copy = Some(u.clone());
+                        if ui.add(egui::Button::new(RichText::new("Copy link").color(Color32::WHITE)).fill(ACCENT).min_size(egui::vec2(0.0, 26.0))).clicked() {
+                            copy = Some(u.clone());
+                        }
+                        if qr_page == 4 && ui.add(egui::Button::new(RichText::new("Copy link cho plugin").color(Color32::WHITE)).fill(ACCENT).min_size(egui::vec2(0.0, 26.0))).on_hover_text("Dán vào ô \"Link\" của plugin Haidangshow trong app Stream Deck").clicked() {
+                            copy = base.clone();
+                        }
+                        if ui.add(egui::Button::new("Copy API mẫu").min_size(egui::vec2(0.0, 26.0))).on_hover_text("Lệnh đội A thắng 1 pha bóng, dán vào Companion (Generic HTTP → GET)").clicked() {
+                            let root = base.as_deref().unwrap_or(u).split('?').next().unwrap_or(u).trim_end_matches('/');
+                            copy = Some(format!("{root}/api/cmd?k={}&action=point&team=a", self.state.settings.remote_key));
+                        }
+                    });
+                    ui.add_space(6.0);
+                    let how = match qr_page {
+                        1 => "Quét bằng điện thoại của người chấm (cùng Wi-Fi): chạm bên thắng pha bóng, có hoàn tác.",
+                        2 => "OBS → Nguồn + → Browser → dán link, Rộng 1920, Cao 1080. Nền trong suốt, chỉ có đồ hoạ (tỷ số, tên, giờ…).",
+                        3 => "Quét bằng iPad (cùng Wi-Fi) → vẽ bằng Apple Pencil hoặc ngón tay lên hình Program. Bật \"Chỉ bút\" để tay chạm không vẽ nhầm.",
+                        5 => "Mỗi người quay mở link trên điện thoại, chọn camera của mình: cả màn hình ĐỎ khi camera đang lên sóng (cả PiP, bố cục), XANH khi ở Preview, rung khi lên sóng. Thêm &n=2 vào link để mở thẳng camera số 2.",
+                        4 => "Điện thoại: 3 trang nút 5×3 (Điều khiển, Trình chiếu, Thể thao), bấm \"Sửa nút\" để đổi. Plugin Stream Deck / Stream Deck Mobile: bấm \"Copy link cho plugin\" rồi dán vào ô Link.",
+                        _ => "Quét bằng điện thoại (cùng Wi-Fi): CUT/AUTO, chọn nguồn, tên khách, chữ chạy, đồng hồ, tỷ số, laser.",
+                    };
+                    ui.label(RichText::new(how).color(MUTED));
+                    if qr_page == 5 {
+                        ui.add_space(4.0);
+                        ui.checkbox(&mut self.state.settings.vmix_tally, "Giả lập tally vMix (cổng 8099)").on_hover_text("Cho Tally Arbiter, đèn tally Wi-Fi và phần mềm viết cho vMix: thêm nguồn kiểu vMix, IP máy này. Chỉ gửi trạng thái, không nhận lệnh điều khiển.");
+                        match (&self.live.vmix, &self.live.vmix_error) {
+                            (_, Some(e)) => {
+                                ui.label(RichText::new(e).small().color(WARN));
                             }
-                            if qr_page == 4 && ui.add(egui::Button::new(RichText::new("Copy link cho plugin").color(Color32::WHITE)).fill(ACCENT)).on_hover_text("Dán vào ô \"Link\" của plugin Haidangshow trong app Stream Deck").clicked() {
-                                copy = base.clone();
+                            (Some(_), _) => {
+                                ui.label(RichText::new(format!("Đang chạy: {}:8099 · số nguồn = thứ tự ô nguồn", remote::local_ip())).small().color(PVW));
                             }
-                            if ui.button("Copy API mẫu").on_hover_text("Lệnh đội A thắng 1 pha bóng, dán vào Companion (Generic HTTP → GET)").clicked() {
-                                let root = base.as_deref().unwrap_or(u).split('?').next().unwrap_or(u).trim_end_matches('/');
-                                copy = Some(format!("{root}/api/cmd?k={}&action=point&team=a", self.state.settings.remote_key));
-                            }
-                        });
-                        let how = match qr_page {
-                            1 => "Quét bằng điện thoại của người chấm (cùng Wi-Fi): chạm bên thắng pha bóng, có hoàn tác.",
-                            2 => "OBS → Nguồn + → Browser → dán link, Rộng 1920, Cao 1080. Nền trong suốt, chỉ có đồ hoạ (tỷ số, tên, giờ…).",
-                            3 => "Quét bằng iPad (cùng Wi-Fi) → vẽ bằng Apple Pencil hoặc ngón tay lên hình Program. Bật \"Chỉ bút\" để tay chạm không vẽ nhầm.",
-                            5 => "Mỗi người quay mở link trên điện thoại, chọn camera của mình: cả màn hình ĐỎ khi camera đang lên sóng (cả PiP, bố cục), XANH khi ở Preview, rung khi lên sóng. Thêm &n=2 vào link để mở thẳng camera số 2.",
-                            4 => "Điện thoại: 3 trang nút 5×3 (Điều khiển, Trình chiếu, Thể thao), \"✎ Sửa nút\" để đổi. Plugin Stream Deck / Stream Deck Mobile: bấm \"Copy link cho plugin\" rồi dán vào ô Link.",
-                            _ => "Quét bằng điện thoại (cùng Wi-Fi): CUT/AUTO, chọn nguồn, tên khách, chữ chạy, đồng hồ, tỷ số, laser.",
-                        };
-                        ui.label(RichText::new(how).small().color(MUTED));
-                        if qr_page == 5 {
-                            ui.add_space(4.0);
-                            ui.checkbox(&mut self.state.settings.vmix_tally, "Giả lập tally vMix (cổng 8099)").on_hover_text("Cho Tally Arbiter, đèn tally Wi-Fi và phần mềm viết cho vMix: thêm nguồn kiểu vMix, IP máy này. Chỉ gửi trạng thái, không nhận lệnh điều khiển.");
-                            match (&self.live.vmix, &self.live.vmix_error) {
-                                (_, Some(e)) => {
-                                    ui.label(RichText::new(e).small().color(WARN));
-                                }
-                                (Some(_), _) => {
-                                    ui.label(RichText::new(format!("Đang chạy: {}:8099 · số nguồn = thứ tự ô nguồn", remote::local_ip())).small().color(PVW));
-                                }
-                                _ => {}
-                            }
+                            _ => {}
                         }
                     }
-                    (None, Some(e)) => {
-                        ui.label(RichText::new(e).color(WARN));
-                    }
-                    _ => {
-                        ui.label(RichText::new("Bật công tắc phía trên để có link và mã QR.").color(MUTED));
-                    }
                 }
-            });
-            // QR
-            if let Some(u) = &url {
-                icons::group(ui, "QUÉT ĐỂ MỞ", |ui| {
-                    self.qr(ui, u, 170.0);
-                });
+                (None, Some(e)) => {
+                    ui.label(RichText::new(e).color(WARN));
+                }
+                _ => {
+                    ui.label(RichText::new("Đang tắt — bật công tắc ở trên để điện thoại, iPad, Stream Deck điều khiển được và có link, mã QR.").color(MUTED));
+                }
             }
         });
+        ui.allocate_rect(body, Sense::hover());
         self.live.qr_page = qr_page;
         self.state.settings.remote_enabled = on;
         if new_key {

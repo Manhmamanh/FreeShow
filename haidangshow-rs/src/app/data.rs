@@ -121,9 +121,37 @@ impl App {
         match act {
             DataAct::Go(r) if lower => self.lower_goto(r),
             DataAct::Step(d) if lower => self.lower_step(d),
-            DataAct::Reload if lower => self.live.lower_feed.reload(),
-            DataAct::Reload => self.live.ticker_feed.reload(),
+            // "Tải lại" also writes the data again over text typed by hand / kept in a preset,
+            // even when the source itself has not changed
+            DataAct::Reload if lower => {
+                self.live.lower_applied = None;
+                self.live.lower_feed.reload();
+            }
+            DataAct::Reload => {
+                self.live.ticker_applied = None;
+                self.live.ticker_feed.reload();
+            }
             _ => {}
+        }
+    }
+
+    /// a preset brings its own lower third / ticker text: when it uses a data source, the rows
+    /// of that source win (also when it is the source already loaded), read again from the file
+    pub(super) fn refresh_data_after_preset(&mut self) {
+        let o = &self.state.overlays;
+        let lv = &mut self.live;
+        lv.lower_swap = None;
+        lv.lower_applied = None;
+        lv.ticker_applied = None;
+        lv.lower_feed.row_since = None;
+        // a new source starts reading in poll; the same source is read again here
+        lv.lower_feed.poll(&o.lower_data);
+        lv.ticker_feed.poll(&o.ticker_data);
+        if o.lower_data.active() {
+            lv.lower_feed.reload();
+        }
+        if o.ticker_data.active() {
+            lv.ticker_feed.reload();
         }
     }
 }

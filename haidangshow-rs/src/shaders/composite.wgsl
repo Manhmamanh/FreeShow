@@ -9,7 +9,8 @@ struct Draw {
     style: vec4<f32>,
     // border colour; w = outline: 0 rounded rectangle (circle when the radius is big), 1 diamond
     border_color: vec4<f32>,
-    // target width, height (px), clip right (0..1, only draw where x <= this)
+    // target width, height (px), clip right (0..1, only draw where x <= this),
+    // w > 0: IRIS, only draw inside a circle in the middle of the rectangle, radius w x half its diagonal
     out_size: vec4<f32>,
     // w = 1: solid colour rgb; w = 2: blurred picture, x = radius (texture coordinates)
     extra: vec4<f32>,
@@ -79,12 +80,17 @@ fn fs_main(in: VOut) -> @location(0) vec4<f32> {
     if (d.border_color.w > 0.5) {
         dist = sd_rhombus(px - size * 0.5, size * 0.5);
     }
+    // the outline's own distance: the border follows the box, not the IRIS circle
+    let outline = dist;
+    if (d.out_size.w > 0.0) {
+        dist = max(dist, length(px - size * 0.5) - d.out_size.w * 0.5 * length(size));
+    }
     let edge = clamp(0.5 - dist, 0.0, 1.0);
     if (edge <= 0.0) {
         discard;
     }
     let b = d.style.y;
-    if (b > 0.0 && dist > -b) {
+    if (b > 0.0 && outline > -b) {
         c = vec4<f32>(d.border_color.rgb, 1.0);
     }
     return vec4<f32>(c.rgb, c.a * edge * d.style.x);
