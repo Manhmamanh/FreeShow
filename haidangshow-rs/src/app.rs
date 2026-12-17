@@ -193,6 +193,7 @@ pub struct App {
     /// PTZ links and MIDI input
     ptz: ptz::PtzRun,
     bus_levels: [f32; crate::audio::BUSES],
+    cue_level: f32,
     /// sound cards (for the buses)
     out_devices: Vec<String>,
     dock: Dock,
@@ -315,6 +316,7 @@ impl App {
             replay: Default::default(),
             ptz: Default::default(),
             bus_levels: [0.0; crate::audio::BUSES],
+            cue_level: 0.0,
             out_devices: vec![],
             dock: Dock::None,
             fx_input: None,

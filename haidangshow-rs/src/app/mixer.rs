@@ -227,11 +227,25 @@ impl App {
                     (_, 0) => "FX".to_string(),
                     (_, n) => format!("FX·{n}"),
                 };
-                let fxb = egui::Button::new(RichText::new(label).small().strong().color(if fx_on || buses > 0 { Color32::WHITE } else { TEXT })).fill(if fx_on { ACCENT } else { PANEL }).stroke(Stroke::new(1.0_f32, if off_master { WARN } else { Color32::TRANSPARENT })).min_size(egui::vec2(67.0, 22.0));
-                let tip = if off_master { "Lọc ồn, EQ, compressor, gửi bus.\n⚠ Không gửi vào Master" } else { "Lọc ồn (gate), EQ 3 dải, compressor, gửi tới bus A–G" };
-                if ui.add(fxb).on_hover_text(tip).clicked() {
-                    self.audio_fx_open = if self.audio_fx_open == Some(id) { None } else { Some(id) };
+                let delayed = input.audio_delay_ms > 0;
+                let fxb = egui::Button::new(RichText::new(label).small().strong().color(if fx_on || buses > 0 || delayed { Color32::WHITE } else { TEXT })).fill(if fx_on || delayed { ACCENT } else { PANEL }).stroke(Stroke::new(1.0_f32, if off_master { WARN } else { Color32::TRANSPARENT })).min_size(egui::vec2(38.0, 22.0));
+                let mut tip = if off_master { "Lọc ồn, EQ, compressor, trễ tiếng, gửi bus.\n⚠ Không gửi vào Master".to_string() } else { "Lọc ồn (gate), EQ 3 dải, compressor, trễ tiếng, gửi tới bus A–G".to_string() };
+                if delayed {
+                    tip.push_str(&format!("\nĐang trễ {} ms", input.audio_delay_ms));
                 }
+                let cue = input.cue;
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 3.0;
+                    if ui.add(fxb).on_hover_text(tip).clicked() {
+                        self.audio_fx_open = if self.audio_fx_open == Some(id) { None } else { Some(id) };
+                    }
+                    let pfl = egui::Button::new(RichText::new("PFL").small().strong().color(if cue { Color32::BLACK } else { TEXT })).fill(if cue { Color32::from_rgb(0xf1, 0xc4, 0x0f) } else { PANEL }).min_size(egui::vec2(26.0, 22.0));
+                    if ui.add(pfl).on_hover_text("Nghe thử trên tai nghe trước khi lên sóng (không qua fader). Chọn tai nghe ở Bus A–G").clicked() {
+                        if let Some(i) = self.state.input_mut(id) {
+                            i.cue = !cue;
+                        }
+                    }
+                });
                 if input.kind == InputKind::Camera {
                     let current = input.linked_mic.clone().unwrap_or_else(|| "— không —".into());
                     egui::ComboBox::from_id_salt(("mic", id)).width(66.0).selected_text(RichText::new("🎤 micro").small()).show_ui(ui, |ui| {

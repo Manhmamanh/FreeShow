@@ -154,6 +154,10 @@ pub struct Input {
     pub cue: bool,
 }
 
+fn one() -> f32 {
+    1.0
+}
+
 fn master_route() -> u8 {
     crate::audio::ROUTE_MASTER
 }
@@ -434,6 +438,11 @@ pub struct Settings {
     pub ndi_name: String,
     /// bus that carries the sound of the virtual camera (0 = A)
     pub vcam_bus: u8,
+    /// headphones (PFL / program) sound card ("" = off) and volume
+    #[serde(default)]
+    pub cue_device: String,
+    #[serde(default = "one")]
+    pub cue_volume: f32,
     /// instant replay: cameras kept, seconds, speed…
     pub replay: ReplaySettings,
     /// PTZ cameras (VISCA over the network)
@@ -479,6 +488,8 @@ impl Default for Settings {
             output_display: None,
             ndi_output: false,
             vcam_bus: 2,
+            cue_device: String::new(),
+            cue_volume: 1.0,
             replay: ReplaySettings::default(),
             ptz: vec![],
             midi_device: String::new(),

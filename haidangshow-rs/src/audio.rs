@@ -30,6 +30,9 @@ fn f32_load(a: &AtomicU32) -> f32 {
     f32::from_bits(a.load(Ordering::Relaxed))
 }
 
+/// longest sound delay a channel takes
+pub const MAX_DELAY_MS: u32 = 1000;
+
 /// One audio source (microphone, video/music file, camera's linked mic). Interleaved stereo f32 at 48 kHz.
 pub struct Channel {
     buf: Mutex<VecDeque<f32>>,
@@ -43,6 +46,10 @@ pub struct Channel {
     reduction: AtomicU32,
     /// mixes this input goes to: bit 0 master, bits 1..=7 buses A–G
     route: AtomicU32,
+    /// sound delay (ms), e.g. a wireless mic ahead of an HDMI camera
+    delay_ms: AtomicU32,
+    /// heard on the headphones (pre-fader listen)
+    cue: AtomicBool,
 }
 
 impl Channel {
@@ -55,7 +62,19 @@ impl Channel {
             fx: Mutex::new(Default::default()),
             reduction: AtomicU32::new(0f32.to_bits()),
             route: AtomicU32::new(ROUTE_MASTER as u32),
+            delay_ms: AtomicU32::new(0),
+            cue: AtomicBool::new(false),
         }
+    }
+
+    /// delay the sound by `ms` (0..=MAX_DELAY_MS)
+    pub fn set_delay_ms(&self, ms: u32) {
+        self.delay_ms.store(ms.min(MAX_DELAY_MS), Ordering::Relaxed)
+    }
+
+    /// pre-fader listen on the headphone output
+    pub fn set_cue(&self, on: bool) {
+        self.cue.store(on, Ordering::Relaxed)
     }
 
     pub fn set_fx(&self, fx: &crate::dsp::AudioFx) {
@@ -124,6 +143,9 @@ struct Shared {
     output_enabled: AtomicBool,
     stop: AtomicBool,
     buses: [Bus; BUSES],
+    /// headphones: the cued channels (pre fader), or the program when none is cued
+    cue: Bus,
+    cue_active: AtomicBool,
 }
 
 /// one extra mix (A–G)
@@ -145,6 +167,8 @@ pub struct Engine {
     inputs: Mutex<HashMap<String, (cpal::Stream, MicTargets)>>,
     /// sound card of each bus: the device asked for and its stream (None when it failed)
     bus_outputs: Mutex<Vec<(String, Option<cpal::Stream>)>>,
+    /// headphone sound card and its stream
+    cue_output: Mutex<(String, Option<cpal::Stream>)>,
 }
 
 impl Engine {
@@ -156,7 +180,7 @@ impl Engine {
         shared.output_enabled.store(output.is_some(), Ordering::Relaxed);
         let s = shared.clone();
         let thread = std::thread::Builder::new().name("audio-mixer".into()).spawn(move || mixer_loop(s)).expect("audio thread");
-        Self { shared, thread: Some(thread), _output: output, inputs: Mutex::new(HashMap::new()), bus_outputs: Mutex::new((0..BUSES).map(|_| (String::new(), None)).collect()) }
+        Self { shared, thread: Some(thread), _output: output, inputs: Mutex::new(HashMap::new()), bus_outputs: Mutex::new((0..BUSES).map(|_| (String::new(), None)).collect()), cue_output: Mutex::new((String::new(), None)) }
     }
 
     pub fn channel(&self, id: u32) -> Arc<Channel> {
@@ -215,6 +239,43 @@ impl Engine {
         slot.1 = Some(s);
         bus.playing.store(true, Ordering::Relaxed);
         Ok(())
+    }
+
+    /// headphone output ("" = off): plays the cued channels, or the program when nothing is cued
+    pub fn set_cue_device(&self, device: &str, gain: f32) -> Result<(), String> {
+        let cue = &self.shared.cue;
+        f32_store(&cue.gain, gain.max(0.0));
+        let mut slot = self.cue_output.lock().unwrap();
+        if slot.0 == device {
+            return Ok(());
+        }
+        slot.0 = device.to_string();
+        slot.1 = None;
+        cue.playing.store(false, Ordering::Relaxed);
+        cue.queue.lock().unwrap().clear();
+        if device.is_empty() {
+            return Ok(());
+        }
+        let s = open_output(Some(device), cue.queue.clone())?;
+        slot.1 = Some(s);
+        cue.playing.store(true, Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// some channel is cued (the headphones hear those, not the program)
+    pub fn cue_active(&self) -> bool {
+        self.shared.cue_active.load(Ordering::Relaxed)
+    }
+
+    pub fn take_cue_peak(&self) -> f32 {
+        f32::from_bits(self.shared.cue.peak.swap(0, Ordering::Relaxed))
+    }
+
+    /// headphone mix, for tests and meters
+    pub fn tap_cue(&self) -> Receiver<Block> {
+        let (tx, rx) = crossbeam_channel::bounded(400);
+        self.shared.cue.taps.lock().unwrap().push(tx);
+        rx
     }
 
     pub fn take_bus_peak(&self, i: usize) -> f32 {
@@ -277,6 +338,7 @@ fn mixer_loop(shared: Arc<Shared>) {
     let start = Instant::now();
     let mut produced: u64 = 0;
     let mut gains: HashMap<u32, f32> = HashMap::new();
+    let mut delays: HashMap<u32, VecDeque<f32>> = HashMap::new();
     let mut fx: HashMap<u32, crate::dsp::FxState> = HashMap::new();
     let mut scratch = vec![0f32; BLOCK_FRAMES * CHANNELS];
     while !shared.stop.load(Ordering::Relaxed) {
@@ -286,7 +348,26 @@ fn mixer_loop(shared: Arc<Shared>) {
             produced = due - BLOCK_FRAMES as u64;
         }
         while produced + BLOCK_FRAMES as u64 <= due {
-            let (block, buses) = mix_block(&shared, &mut gains, &mut fx, &mut scratch);
+            let (block, buses, cue) = mix_block(&shared, &mut gains, &mut fx, &mut delays, &mut scratch);
+            // headphones: cued channels, else the program
+            let cue = cue.unwrap_or_else(|| block.clone());
+            {
+                let c = &shared.cue;
+                let g = f32_load(&c.gain);
+                let v: Block = if (g - 1.0).abs() < 1e-6 { cue } else { Arc::new(cue.iter().map(|s| (s * g).clamp(-1.0, 1.0)).collect()) };
+                let peak = v.iter().fold(0f32, |m, s| m.max(s.abs()));
+                if peak > f32_load(&c.peak) {
+                    f32_store(&c.peak, peak);
+                }
+                if c.playing.load(Ordering::Relaxed) {
+                    let mut q = c.queue.lock().unwrap();
+                    q.extend(v.iter().copied());
+                    let max = SAMPLE_RATE as usize * CHANNELS * 15 / 100;
+                    let excess = q.len().saturating_sub(max);
+                    q.drain(..excess - excess % CHANNELS);
+                }
+                c.taps.lock().unwrap().retain(|tx| !matches!(tx.try_send(v.clone()), Err(crossbeam_channel::TrySendError::Disconnected(_))));
+            }
             for (bus, mix) in shared.buses.iter().zip(buses) {
                 let Some(mix) = mix else { continue };
                 if bus.playing.load(Ordering::Relaxed) {
@@ -315,14 +396,37 @@ fn mixer_loop(shared: Arc<Shared>) {
 
 type BusMixes = [Option<Block>; BUSES];
 
-fn mix_block(shared: &Shared, gains: &mut HashMap<u32, f32>, fx_states: &mut HashMap<u32, crate::dsp::FxState>, scratch: &mut [f32]) -> (Block, BusMixes) {
+fn mix_block(shared: &Shared, gains: &mut HashMap<u32, f32>, fx_states: &mut HashMap<u32, crate::dsp::FxState>, delays: &mut HashMap<u32, VecDeque<f32>>, scratch: &mut [f32]) -> (Block, BusMixes, Option<Block>) {
     let mut mix = vec![0f32; BLOCK_FRAMES * CHANNELS];
+    let mut cue_mix: Option<Vec<f32>> = None;
     let mut bus_mix: [Option<Vec<f32>>; BUSES] = Default::default();
     let channels: Vec<(u32, Arc<Channel>)> = shared.channels.lock().unwrap().iter().map(|(k, v)| (*k, v.clone())).collect();
     gains.retain(|id, _| channels.iter().any(|(c, _)| c == id));
     fx_states.retain(|id, _| channels.iter().any(|(c, _)| c == id));
+    delays.retain(|id, _| channels.iter().any(|(c, _)| c == id));
     for (id, ch) in channels {
         ch.pull(scratch);
+        // delay line: holds exactly `delay` samples between blocks
+        let delay = ch.delay_ms.load(Ordering::Relaxed) as usize * SAMPLE_RATE as usize / 1000 * CHANNELS;
+        if delay > 0 || delays.contains_key(&id) {
+            let line = delays.entry(id).or_default();
+            if line.len() < delay {
+                let pad = delay - line.len();
+                for _ in 0..pad {
+                    line.push_front(0.0);
+                }
+            } else if line.len() > delay {
+                let cut = line.len() - delay;
+                line.drain(..cut);
+            }
+            line.extend(scratch.iter().copied());
+            for (o, s) in scratch.iter_mut().zip(line.drain(..BLOCK_FRAMES * CHANNELS)) {
+                *o = s;
+            }
+            if delay == 0 {
+                delays.remove(&id);
+            }
+        }
         let peak = scratch.iter().fold(0f32, |m, s| m.max(s.abs()));
         if peak > f32_load(&ch.peak) {
             f32_store(&ch.peak, peak);
@@ -339,6 +443,12 @@ fn mix_block(shared: &Shared, gains: &mut HashMap<u32, f32>, fx_states: &mut Has
         let state = fx_states.entry(id).or_default();
         state.process(&fx, scratch);
         f32_store(&ch.reduction, state.reduction);
+        if ch.cue.load(Ordering::Relaxed) {
+            let dst = cue_mix.get_or_insert_with(|| vec![0f32; BLOCK_FRAMES * CHANNELS]);
+            for (m, s) in dst.iter_mut().zip(scratch.iter()) {
+                *m += *s;
+            }
+        }
         // ramp the gain over the block (no clicks when cutting/fading)
         let target = f32_load(&ch.gain);
         let current = gains.entry(id).or_insert(target);
@@ -388,7 +498,14 @@ fn mix_block(shared: &Shared, gains: &mut HashMap<u32, f32>, fx_states: &mut Has
     if peak > f32_load(&shared.master_peak) {
         f32_store(&shared.master_peak, peak);
     }
-    (Arc::new(mix), buses)
+    shared.cue_active.store(cue_mix.is_some(), Ordering::Relaxed);
+    let cue = cue_mix.map(|mut v| {
+        for s in v.iter_mut() {
+            *s = s.clamp(-1.0, 1.0);
+        }
+        Arc::new(v)
+    });
+    (Arc::new(mix), buses, cue)
 }
 
 /// linear resampler for one interleaved stream (good enough for speech/monitoring)
@@ -628,6 +745,46 @@ mod tests {
         assert!((m - 0.5).abs() < 0.01, "master {m}");
         assert!((a - 0.2).abs() < 0.01, "bus A {a}");
         assert!(engine.take_bus_peak(0) > 0.19);
+    }
+
+    #[test]
+    fn delay_shifts_the_sound_and_cue_hears_before_the_fader() {
+        let shared = Shared::default();
+        f32_store(&shared.master_gain, 1.0);
+        let ch = Arc::new(Channel::new());
+        shared.channels.lock().unwrap().insert(1, ch.clone());
+        ch.set_gain(1.0);
+        ch.set_delay_ms(20);
+        // a click at the very first sample
+        let mut click = vec![0f32; BLOCK_FRAMES * CHANNELS * 4];
+        click[0] = 0.9;
+        click[1] = 0.9;
+        ch.push(&click);
+        let (mut gains, mut fx, mut delays) = (HashMap::new(), HashMap::new(), HashMap::new());
+        let mut scratch = vec![0f32; BLOCK_FRAMES * CHANNELS];
+        let mut at = None;
+        for b in 0..4 {
+            let (block, _, cue) = mix_block(&shared, &mut gains, &mut fx, &mut delays, &mut scratch);
+            assert!(cue.is_none());
+            if let Some(i) = block.iter().position(|s| *s > 0.5) {
+                at = Some(b * BLOCK_FRAMES + i / CHANNELS);
+                break;
+            }
+        }
+        assert_eq!(at, Some(SAMPLE_RATE as usize / 50), "20 ms = 960 frames later");
+        // cue: heard on the headphones with the fader down, not on the program
+        ch.set_delay_ms(0);
+        ch.set_gain(0.0);
+        ch.set_cue(true);
+        ch.push(&vec![0.4; BLOCK_FRAMES * CHANNELS * 3]);
+        let mut last = None;
+        for _ in 0..3 {
+            last = Some(mix_block(&shared, &mut gains, &mut fx, &mut delays, &mut scratch));
+        }
+        let (block, _, cue) = last.unwrap();
+        assert!(block.iter().all(|s| s.abs() < 1e-6), "program silent");
+        assert!(cue.unwrap().iter().all(|s| (s - 0.4).abs() < 1e-4), "cue pre fader");
+        assert!(shared.cue_active.load(Ordering::Relaxed));
     }
 
     #[test]

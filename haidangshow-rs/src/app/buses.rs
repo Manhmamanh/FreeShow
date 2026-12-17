@@ -21,9 +21,17 @@ impl App {
             if let Some(ch) = self.engine.existing_channel(input.id) {
                 ch.set_fx(&input.audio_fx);
                 ch.set_route(input.route);
+                ch.set_delay_ms(input.audio_delay_ms);
+                ch.set_cue(input.cue);
             }
         }
         let mut errors = vec![];
+        let st = &self.state.settings;
+        if let Err(e) = self.engine.set_cue_device(st.cue_device.trim(), st.cue_volume) {
+            errors.push(format!("Tai nghe: {e}"));
+        }
+        let p = self.engine.take_cue_peak();
+        self.cue_level = if p > self.cue_level { p } else { self.cue_level * 0.85 + p * 0.15 };
         for (i, b) in self.state.buses.iter().enumerate() {
             if let Err(e) = self.engine.set_bus(i, if b.muted { 0.0 } else { b.volume }, b.device.trim()) {
                 errors.push(format!("{}: {e}", b.label(i)));
@@ -47,6 +55,8 @@ impl App {
         let name = input.name.clone();
         let mut fx = input.audio_fx;
         let mut route = input.route;
+        let mut delay = input.audio_delay_ms as f32;
+        let mut cue = input.cue;
         let reduction = self.engine.existing_channel(id).map(|c| c.reduction()).unwrap_or(0.0);
         let labels: Vec<String> = self.state.buses.iter().enumerate().map(|(i, b)| b.label(i)).collect();
         let mut open = true;
@@ -71,6 +81,12 @@ impl App {
                         }
                     }
                 });
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.add_sized([96.0, 18.0], egui::Label::new(RichText::new("Trễ tiếng").small().color(MUTED)));
+                    ui.add(egui::Slider::new(&mut delay, 0.0..=audio::MAX_DELAY_MS as f32).suffix(" ms").step_by(5.0)).on_hover_text("Micro không dây thường nhanh hơn hình camera HDMI 60–200 ms: tăng dần tới khi khẩu hình khớp tiếng");
+                });
+                ui.checkbox(&mut cue, "Nghe thử trên tai nghe (PFL, trước fader)");
                 ui.separator();
                 ui.checkbox(&mut fx.gate_on, RichText::new("Noise gate — cắt tiếng ồn nền khi không nói").strong());
                 db_slider(ui, "Ngưỡng mở", &mut fx.gate_threshold, -80.0..=-20.0, fx.gate_on);
@@ -111,6 +127,8 @@ impl App {
         if let Some(i) = self.state.input_mut(id) {
             i.audio_fx = fx;
             i.route = route;
+            i.audio_delay_ms = delay.round() as u32;
+            i.cue = cue;
         }
         if !open {
             self.audio_fx_open = None;
@@ -132,6 +150,8 @@ impl App {
         let mut routes: Vec<(u32, u8)> = self.state.inputs.iter().map(|i| (i.id, i.route)).collect();
         let levels = self.bus_levels;
         let devices = self.out_devices.clone();
+        let cue_level = self.cue_level;
+        let cue_on = self.engine.cue_active();
         egui::Window::new(RichText::new("Bus âm thanh A–G").strong())
             .id(egui::Id::new("buses-window"))
             .open(&mut open)
@@ -144,6 +164,21 @@ impl App {
                         .small()
                         .color(MUTED),
                 );
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Tai nghe").strong().color(ACCENT));
+                    let st = &mut self.state.settings;
+                    let cur = if st.cue_device.is_empty() { "— tắt —".to_string() } else { st.cue_device.clone() };
+                    egui::ComboBox::from_id_salt("cue-dev").width(200.0).selected_text(RichText::new(super::truncate(&cur, 28)).small()).show_ui(ui, |ui| {
+                        ui.selectable_value(&mut st.cue_device, String::new(), "— tắt —");
+                        for d in &devices {
+                            ui.selectable_value(&mut st.cue_device, d.clone(), d);
+                        }
+                    });
+                    ui.add(egui::Slider::new(&mut st.cue_volume, 0.0..=2.0).show_value(false));
+                    level_bar(ui, cue_level, 70.0);
+                    ui.label(RichText::new(if cue_on { "đang nghe kênh bật PFL" } else { "đang nghe chương trình (bật PFL ở kênh để nghe thử)" }).small().color(if cue_on { WARN } else { MUTED }));
+                });
                 ui.add_space(4.0);
                 egui::Grid::new("buses-grid").num_columns(6).spacing([10.0, 8.0]).show(ui, |ui| {
                     for h in ["Bus", "Ra thiết bị", "Âm lượng", "", "Mức", "Nguồn gửi vào"] {
