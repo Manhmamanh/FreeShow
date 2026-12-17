@@ -23,6 +23,7 @@ mod golive;
 mod icons;
 mod live;
 mod mixer;
+mod multiview;
 mod presenter;
 mod scene;
 mod status;
@@ -180,6 +181,8 @@ pub struct App {
     url_input: String,
     message: Option<(String, Instant)>,
     projector: bool,
+    /// MultiView window: preview, program and every source with tally borders
+    multiview: bool,
     levels: HashMap<u32, f32>,
     master_level: f32,
     add_open: bool,
@@ -291,6 +294,7 @@ impl App {
             url_input: String::new(),
             message: None,
             projector: false,
+            multiview: false,
             levels: HashMap::new(),
             master_level: 0.0,
             add_open: false,
@@ -919,6 +923,9 @@ impl App {
         if self.dock == Dock::Fx {
             a.extend(self.fx_input);
         }
+        if self.multiview {
+            a.extend(self.state.inputs.iter().filter(|i| i.kind.has_picture()).map(|i| i.id));
+        }
         a
     }
 
@@ -1127,6 +1134,9 @@ impl App {
                 };
                 if icons::pill(ui, Some(icons::Icon::Screen), &out_label, icons::Pill::status(self.projector.then_some(ACCENT))).on_hover_text("Bật/tắt xuất Program ra màn hình chiếu.\nChọn màn hình ở Cài đặt → Xuất hình (F = toàn màn hình, Esc = thoát)").clicked() {
                     self.projector = !self.projector;
+                }
+                if icons::pill(ui, Some(icons::Icon::Iso), "MultiView", icons::Pill::status(self.multiview.then_some(ACCENT))).on_hover_text("Cửa sổ MultiView: Preview, Program và mọi nguồn với viền tally đỏ/xanh.\nKéo sang màn hình thứ hai, F = toàn màn hình. Bấm 1 lần = Preview, bấm đúp = CUT").clicked() {
+                    self.multiview = !self.multiview;
                 }
                 if let Some(o) = &self.ndi_out {
                     ui.label(RichText::new("● NDI").color(PVW).strong()).on_hover_text(format!("Đang phát Program qua NDI: \"{}\"", o.name));
@@ -2614,6 +2624,7 @@ impl eframe::App for App {
         self.add_window(ctx);
         self.help_window(ctx);
         self.projector_window(ctx);
+        self.multiview_window(ctx);
         self.identify_displays(ctx);
         self.dropped_files(ctx);
         self.update_status();

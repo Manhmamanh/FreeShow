@@ -482,6 +482,8 @@ impl App {
             "inputs": inputs,
             "program": self.state.program,
             "preview": self.state.preview,
+            // every source seen on Program now (cut, transition, PiP, scene layout): tally red
+            "onair": self.on_air_ids(),
             "timer": timer,
             "timer_running": self.live.timer.running(),
             "match_clock": self.live.match_clock.match_display(&self.state.overlays.score, now_secs()),
@@ -1726,14 +1728,15 @@ impl App {
     }
 
     fn card_remote(&mut self, ui: &mut egui::Ui) {
-        const PAGES: [(&str, &str, &str, Icon); 5] = [
+        const PAGES: [(&str, &str, &str, Icon); 6] = [
             ("/", "Bảng điều khiển", "CUT/AUTO, nguồn, tên khách, tỷ số…", Icon::Remote),
             ("/score", "Chấm điểm", "Trọng tài / người chấm chạm bên thắng pha bóng", Icon::Score),
             ("/overlay", "Lớp phủ OBS", "Browser Source 1920×1080, nền trong suốt", Icon::Layers),
             ("/draw", "Vẽ iPad", "Khoanh, gạch chân, mũi tên lên slide", Icon::Pip),
             ("/deck", "Stream Deck", "Nút 5×3 trên điện thoại + plugin", Icon::Iso),
+            ("/tally", "Đèn Tally", "Điện thoại cạnh camera: đỏ lên sóng, xanh preview", Icon::Live),
         ];
-        let sel = self.live.qr_page.min(4) as usize;
+        let sel = self.live.qr_page.min(5) as usize;
         let base = self.remote_page("/");
         let url = self.remote_page(PAGES[sel].0);
         let error = self.live.remote_error.as_ref().map(|(e, _)| e.clone());
@@ -1797,6 +1800,7 @@ impl App {
                             1 => "Quét bằng điện thoại của người chấm (cùng Wi-Fi): chạm bên thắng pha bóng, có hoàn tác.",
                             2 => "OBS → Nguồn + → Browser → dán link, Rộng 1920, Cao 1080. Nền trong suốt, chỉ có đồ hoạ (tỷ số, tên, giờ…).",
                             3 => "Quét bằng iPad (cùng Wi-Fi) → vẽ bằng Apple Pencil hoặc ngón tay lên hình Program. Bật \"Chỉ bút\" để tay chạm không vẽ nhầm.",
+                            5 => "Mỗi người quay mở link trên điện thoại, chọn camera của mình: cả màn hình ĐỎ khi camera đang lên sóng (cả PiP, bố cục), XANH khi ở Preview, rung khi lên sóng. Thêm &n=2 vào link để mở thẳng camera số 2.",
                             4 => "Điện thoại: 3 trang nút 5×3 (Điều khiển, Trình chiếu, Thể thao), \"✎ Sửa nút\" để đổi. Plugin Stream Deck / Stream Deck Mobile: bấm \"Copy link cho plugin\" rồi dán vào ô Link.",
                             _ => "Quét bằng điện thoại (cùng Wi-Fi): CUT/AUTO, chọn nguồn, tên khách, chữ chạy, đồng hồ, tỷ số, laser.",
                         };

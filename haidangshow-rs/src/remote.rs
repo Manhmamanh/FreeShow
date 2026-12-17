@@ -176,6 +176,8 @@ fn handle(mut stream: TcpStream, key: &str, tx: &Sender<Command>, state: &Mutex<
         "/score" => respond(&mut stream, "200 OK", "text/html; charset=utf-8", SCORE_HTML.as_bytes()),
         "/overlay" => respond(&mut stream, "200 OK", "text/html; charset=utf-8", OVERLAY_HTML.as_bytes()),
         "/draw" => respond(&mut stream, "200 OK", "text/html; charset=utf-8", DRAW_HTML.as_bytes()),
+        // tally light for a camera operator: red on air, green in preview
+        "/tally" => respond(&mut stream, "200 OK", "text/html; charset=utf-8", TALLY_HTML.as_bytes()),
         // Stream Deck style key grid; deck.js is shared with the Stream Deck plugin
         "/deck" => respond(&mut stream, "200 OK", "text/html; charset=utf-8", DECK_HTML.as_bytes()),
         "/deck.js" => respond(&mut stream, "200 OK", "text/javascript; charset=utf-8", DECK_JS.as_bytes()),
@@ -209,6 +211,44 @@ fn handle(mut stream: TcpStream, key: &str, tx: &Sender<Command>, state: &Mutex<
         _ => respond(&mut stream, "404 Not Found", "text/plain", b"not found"),
     }
 }
+
+const TALLY_HTML: &str = r##"<!doctype html>
+<html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes"><title>Tally · Haidangshow</title>
+<style>
+*{box-sizing:border-box;margin:0;font-family:-apple-system,system-ui,"Segoe UI",Roboto,sans-serif}
+html,body{height:100%;background:#0b1220;color:#fff;overflow:hidden}
+#one{position:fixed;inset:0;display:none;flex-direction:column;align-items:center;justify-content:center;gap:2vh;transition:background .15s;text-align:center;padding:4vw}
+#one.pgm{background:#e5293f}#one.pvw{background:#14a058}#one.off{background:#111827}
+#state{font-size:min(22vw,22vh);font-weight:900;letter-spacing:.04em;line-height:1}
+#name{font-size:min(8vw,7vh);font-weight:700;opacity:.95}
+#hint{position:fixed;bottom:max(12px,env(safe-area-inset-bottom));left:0;right:0;text-align:center;font-size:13px;opacity:.6}
+#pick{padding:18px;max-width:760px;margin:auto}
+h1{font-size:20px;margin:6px 0 4px}p{opacity:.7;font-size:14px;margin-bottom:14px}
+#list{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}
+#list button{padding:18px 10px;border-radius:12px;border:2px solid #24314d;background:#131c2e;color:#fff;font-size:16px;font-weight:600;text-align:left}
+#list button.pgm{border-color:#e5293f;background:#3a1119}#list button.pvw{border-color:#14a058;background:#0f2e20}
+#list small{display:block;font-weight:400;opacity:.65;font-size:12px;margin-top:4px}
+#st{position:fixed;top:8px;right:12px;font-size:12px;opacity:.8}
+</style></head><body>
+<div id="st">…</div>
+<div id="pick"><h1>Đèn Tally</h1><p>Chọn camera của bạn. Màn hình chuyển ĐỎ khi đang lên sóng, XANH khi ở Preview. Để điện thoại cạnh camera, bật độ sáng tối đa và tắt tự khoá màn hình.</p><div id="list"></div></div>
+<div id="one" class="off"><div id="state">—</div><div id="name"></div><div id="hint">Chạm 2 lần để chọn camera khác</div></div>
+<script>
+const Q=new URLSearchParams(location.search),K=Q.get('k')||'';let S={},sel=Q.get('n')?+Q.get('n'):(+localStorage.getItem('tally_n')||0),last='';
+const $=i=>document.getElementById(i);
+function status(i){if((S.onair||[]).includes(i.id))return'pgm';if(S.preview===i.id)return'pvw';return'off'}
+function draw(){const ins=S.inputs||[];if(sel){const i=ins.find(x=>x.n===sel);$('pick').style.display='none';$('one').style.display='flex';
+ if(!i){$('one').className='off';$('state').textContent='—';$('name').textContent='Nguồn '+sel+' không còn';return}
+ const s=status(i);$('one').className=s;$('state').textContent=s==='pgm'?'ON AIR':s==='pvw'?'PREVIEW':'—';$('name').textContent=i.n+'. '+i.name;
+ if(s==='pgm'&&last!=='pgm'&&navigator.vibrate)navigator.vibrate([200,80,200]);last=s;document.title=(s==='pgm'?'🔴 ':s==='pvw'?'🟢 ':'')+i.name}
+ else{$('pick').style.display='block';$('one').style.display='none';const L=$('list');L.innerHTML='';ins.forEach(i=>{const b=document.createElement('button');b.className=status(i);b.innerHTML=i.n+'. '+i.name.replace(/</g,'&lt;')+'<small>'+i.kind+'</small>';b.onclick=()=>{sel=i.n;localStorage.setItem('tally_n',sel);lock();draw()};L.appendChild(b)})}}
+async function poll(){try{const r=await fetch('/api/state?k='+K,{cache:'no-store'});S=await r.json();draw();$('st').textContent='●';$('st').style.color='#9fffc0'}catch(e){$('st').textContent='mất kết nối';$('st').style.color='#ffd0d0'}}
+let wl=null;async function lock(){try{if('wakeLock'in navigator&&!wl)wl=await navigator.wakeLock.request('screen')}catch(e){}}
+$('one').ondblclick=()=>{sel=0;localStorage.removeItem('tally_n');draw()};
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'){wl=null;lock()}});
+poll();setInterval(poll,300);
+</script></body></html>"##;
 
 const DECK_HTML: &str = include_str!("../assets/deck/deck.html");
 const DECK_JS: &str = include_str!("../assets/deck/deck.js");

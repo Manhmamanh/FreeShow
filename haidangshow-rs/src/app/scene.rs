@@ -45,6 +45,19 @@ impl App {
     }
 
     /// people shown in the layout right now (for audio-follow and the on-air marks)
+    /// every source visible on Program now: the cut, both sides of a transition, PiPs, the scene layout
+    pub(super) fn on_air_ids(&self) -> Vec<u32> {
+        let mut v: Vec<u32> = self.state.program.into_iter().collect();
+        if let Some(t) = &self.transition {
+            v.extend([t.from, t.to]);
+        }
+        v.extend(self.state.active_pip_inputs());
+        v.extend(self.scene_on_air());
+        v.sort_unstable();
+        v.dedup();
+        v
+    }
+
     pub(super) fn scene_on_air(&self) -> Vec<u32> {
         self.scene_anim.to.people.iter().map(|(id, _)| *id).collect()
     }
