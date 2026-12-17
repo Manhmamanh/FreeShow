@@ -1,0 +1,31 @@
+name: diag-vt (temporary)
+on: push
+jobs:
+  vt:
+    runs-on: macos-15-intel
+    timeout-minutes: 15
+    steps:
+      - name: VideoToolbox encodes on this runner
+        shell: bash
+        run: |
+          curl -fsSL --retry 4 https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffmpeg-darwin-x64.gz -o ff.gz
+          gunzip -c ff.gz > ff && chmod +x ff
+          t() {
+            echo "=== $*"
+            ./ff -hide_banner -loglevel info -y "$@" out.mp4 > log.txt 2>&1; code=$?
+            grep -iE "videotoolbox|error|nothing|encoder|frame=" log.txt | tail -8
+            echo "exit=$code size=$(stat -f %z out.mp4 2>/dev/null || echo none)"
+            rm -f out.mp4
+          }
+          VT="-c:v h264_videotoolbox -realtime 1 -b:v 2000k -g 60 -pix_fmt yuv420p"
+          t -f lavfi -i testsrc=size=320x180:rate=30 -t 2 $VT
+          t -f lavfi -i testsrc=size=1280x720:rate=30 -t 2 $VT
+          t -f lavfi -i testsrc=size=720x1280:rate=30 -t 2 $VT
+          t -f lavfi -i testsrc=size=404x720:rate=30 -t 2 -vf scale=720:1280:flags=bicubic $VT
+          t -re -f lavfi -i testsrc=size=404x720:rate=30 -t 2 -vf scale=720:1280:flags=bicubic $VT
+          t -f lavfi -i testsrc=size=1080x1920:rate=30 -t 2 $VT
+          t -f lavfi -i testsrc=size=720x1280:rate=30 -t 2 $VT -allow_sw 1
+          t -f lavfi -i testsrc=size=404x720:rate=30 -t 2 -vf scale=720:1280:flags=bicubic $VT -allow_sw 1
+          t -f lavfi -i testsrc=size=1080x1920:rate=30 -t 2 $VT -allow_sw 1
+          t -f lavfi -i testsrc=size=720x1280:rate=30 -t 2 -c:v libx264 -preset veryfast -b:v 2000k -pix_fmt yuv420p
+          system_profiler SPDisplaysDataType 2>/dev/null | head -15 || true
