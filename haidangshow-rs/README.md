@@ -21,6 +21,20 @@ Trình chiếu slide và lời bài hát vẫn dùng app Haidangshow cũ.
 | Màn hình chiếu | Cửa sổ Program riêng; nhấn F hoặc double-click để toàn màn hình |
 | Khách mời | Gọi khách từ xa qua link VDO.Ninja: hình + tiếng vào thẳng Mixer, dùng được PiP/FX/Key/ISO như camera |
 
+## Tính năng mới (đợt 10 tính năng)
+| # | Tính năng | Dùng ở đâu |
+|---|---|---|
+| 1 | Chuyển cảnh **DIP** (qua màu), **IRIS**, **CUBE**, **STINGER** (video alpha) | Cột chuyển cảnh |
+| 2 | **Nguồn dữ liệu** cho Tên khách / Chữ chạy: Excel, CSV, Google Sheets, RSS, JSON, XML, text; chọn dòng, Auto Next, Lặp, tự tải lại | Lớp phủ → Tên khách / Chữ chạy → *Nguồn dữ liệu* |
+| 3 | **Tally** trên điện thoại cho người quay (đỏ = on air, kể cả PiP/bố cục; xanh = preview) + cửa sổ **MultiView** | Điều khiển từ xa → *Đèn Tally*; nút MultiView trên đầu |
+| 4 | Khung hình **9:16, 1:1, 4K, tuỳ chỉnh**; nguồn lệch tỷ lệ dùng **Fit + Blur** | Cài đặt → Độ phân giải; chuột phải ô nguồn |
+| 5 | **Preset**: lưu / mở cả buổi sản xuất (`.hds`), 10 file gần đây. Không lưu stream key, mã điều khiển | Nút Preset trên đầu |
+| 6 | Nguồn mạng: **SRT** (listener/caller, mật khẩu), RTSP, RTMP, HLS, UDP, tự kết nối lại | Thêm nguồn → Mạng |
+| 7 | **Bus A–G** (mỗi bus 1 card âm thanh), chọn nguồn vào bus, mix-minus; mỗi nguồn có **Gate, EQ 3 dải, Compressor** | Audio Mixer → *Bus A–G*; nút FX dưới fader |
+| 8 | **Instant Replay**: giữ 20 s gần nhất của từng camera trong RAM, đánh dấu (M), phát lại 25–100 % (R), tự lên sóng rồi quay về | Chân trang → Replay |
+| 9 | **PTZ VISCA over IP** (Sony UDP 52381, TCP 5678, UDP 1259): bàn di chuyển, zoom, lấy nét, 8 preset; **MIDI** (APC mini, nanoKONTROL, X-Touch…) gán nút kiểu "học" | Chân trang → PTZ / MIDI |
+| 10 | **Camera ảo**: Program qua NDI → *NDI Virtual Input* thành webcam cho Zoom/Meet/Teams; tiếng qua bus sang BlackHole | Nút Camera ảo trên đầu |
+
 ## Thêm nguồn (7 tab)
 Bấm **+ Thêm nguồn** (hoặc kéo-thả file vào cửa sổ):
 
@@ -245,6 +259,10 @@ http://IP:8090/api/cmd?k=MA&action=pip&slot=1&op=toggle        PiP 1–4; shape=
 http://IP:8090/api/cmd?k=MA&action=mute&n=7                    tắt/bật tiếng nguồn 7; op: on|off|toggle (on = tắt tiếng)
 http://IP:8090/api/cmd?k=MA&action=transition&kind=next        kiểu chuyển cảnh: CUT|FADE|WIPE|SLIDE|PUSH|ZOOM|next
 http://IP:8090/api/cmd?k=MA&action=lock                        khoá / mở khoá Program
+http://IP:8090/api/cmd?k=MA&action=data&target=lower&op=next     nguồn dữ liệu; target: lower|ticker; op: next|prev|reload|row&n=3
+http://IP:8090/api/cmd?k=MA&action=replay&op=now               replay; op: mark|play|now|stop; i=lần đánh dấu, speed=0.5, angle=1
+http://IP:8090/api/cmd?k=MA&action=ptz&cam=1&preset=2          gọi preset PTZ 1–8 (op=home = về giữa)
+http://IP:8090/tally?k=MA&n=1                                  trang Tally cho camera 1
 http://IP:8090/program.jpg?k=MA                                ảnh Program hiện tại (JPEG)
 ```
 Bitfocus Companion: module *Generic HTTP* → GET URL ở trên. Đổi mã truy cập thì link cũ hết hiệu lực.
@@ -313,12 +331,13 @@ FFmpeg đóng gói không có SRT, nên dùng UDP/NDI để vào OBS.
 | ← → / PgUp PgDn | Đổi trang tài liệu |
 | P L S Z D H K E · O U A R T | Công cụ trình chiếu (khi thanh ✏ mở); Esc tắt; Ctrl/⌘+Z hoàn tác |
 | L (thanh ✏ đóng) | Đổi bố cục kế tiếp |
+| M / R | Replay: đánh dấu / phát lại lần đánh dấu cuối (khi đã thêm nguồn Replay) |
 | Nhấp đúp ô | Lên sóng ngay |
 | Chuột phải ô | Đổi tên, FX, ✂ cắt khung / nhân bản, PiP, tự chuyển trang, xoá… |
 
 ## Chưa có (giai đoạn sau)
 - Máy chủ TURN cho khách ở mạng quá chặt.
-- Replay.
+- Replay, PTZ, MIDI, SRT, camera ảo đã test trên Linux (camera PTZ giả lập, ffmpeg); chưa thử trên camera PTZ / bộ MIDI / máy Mac thật.
 - Livestream đã test thật với máy chủ RTMP + đầu nhận UDP cục bộ (Linux, x264); chưa phát thử lên YouTube/Facebook/TikTok thật và chưa chạy VideoToolbox trên Mac.
 - Bàn diễn giả iPad đã test bằng giả lập iPad Pro (Chromium); chưa thử Safari + Apple Pencil thật.
 - Chưa kết nối trực tiếp vào phòng Zoom bằng Zoom SDK (dùng NDI hoặc quay cửa sổ như trên).
