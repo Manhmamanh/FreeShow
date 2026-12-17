@@ -114,14 +114,16 @@ impl App {
 
     /// "Bố cục" section at the top of the PiP dock
     pub(super) fn scene_panel(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Bố cục khung hình").strong().size(14.0));
-            ui.label(RichText::new("diễn giả cạnh slide · khách mời · chuyển mượt").small().color(MUTED));
+        super::icons::section_title(ui, super::icons::Icon::Layers, "Bố cục khung hình", "diễn giả cạnh slide · khách mời · chuyển mượt");
+        ui.add_space(4.0);
+        super::icons::group(ui, "KIỂU BỐ CỤC", |ui| {
+            ui.set_width(ui.available_width());
+            self.scene_kind_chips(ui)
         });
-        self.scene_kind_chips(ui);
         let candidates: Vec<(u32, String, bool)> = self.state.inputs.iter().filter(|i| i.kind.has_picture()).map(|i| (i.id, i.name.clone(), Some(i.id) == self.state.program)).collect();
+        super::icons::group(ui, "NGƯỜI TRONG KHUNG (thứ tự = thứ tự bấm)", |ui| {
+        ui.set_width(ui.available_width());
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Người trong khung:").color(MUTED));
             if candidates.is_empty() {
                 ui.label(RichText::new("chưa có camera / khách mời").color(MUTED));
             }
@@ -146,9 +148,12 @@ impl App {
                 }
             }
         });
+        });
         let sc = &mut self.state.scene;
+        super::icons::group(ui, "HIỂN THỊ", |ui| {
+        ui.set_width(ui.available_width());
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Người ở:").color(MUTED));
+            ui.label(RichText::new("Người ở").color(MUTED));
             ui.selectable_value(&mut sc.people_left, true, "◀ Trái");
             ui.selectable_value(&mut sc.people_left, false, "Phải ▶");
             ui.separator();
@@ -164,14 +169,23 @@ impl App {
             ui.checkbox(&mut sc.names, "Tên dưới mỗi người");
         });
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Khung người:").color(MUTED));
+            ui.label(RichText::new("Khung người").color(MUTED));
             shape_chips(ui, &mut sc.people_shape, false);
         });
-        ui.horizontal_wrapped(|ui| {
-            ui.add(egui::Slider::new(&mut sc.radius, 0.0..=60.0).text("Bo góc"));
-            ui.add(egui::Slider::new(&mut sc.border, 0.0..=16.0).text("Viền"));
-            ui.color_edit_button_srgb(&mut sc.border_color);
-            ui.add(egui::Slider::new(&mut sc.duration, 0.0..=2.0).step_by(0.1).suffix(" s").text("Chuyển"));
+        egui::Grid::new("scene-grid").num_columns(4).spacing(egui::vec2(8.0, 4.0)).show(ui, |ui| {
+            ui.spacing_mut().slider_width = 120.0;
+            ui.label(RichText::new("Bo góc").small().color(MUTED));
+            ui.add(egui::Slider::new(&mut sc.radius, 0.0..=60.0).fixed_decimals(0));
+            ui.label(RichText::new("Viền").small().color(MUTED));
+            ui.horizontal(|ui| {
+                ui.add(egui::Slider::new(&mut sc.border, 0.0..=16.0).fixed_decimals(0));
+                ui.color_edit_button_srgb(&mut sc.border_color);
+            });
+            ui.end_row();
+            ui.label(RichText::new("Thời gian chuyển").small().color(MUTED));
+            ui.add(egui::Slider::new(&mut sc.duration, 0.0..=2.0).step_by(0.1).suffix(" s"));
+            ui.end_row();
+        });
         });
         ui.label(RichText::new("Slide / tài liệu đang lên Program sẽ nằm trong ô nội dung; CUT/AUTO vẫn chuyển trang bình thường. Phím tắt: L đổi bố cục kế tiếp.").small().color(MUTED));
     }

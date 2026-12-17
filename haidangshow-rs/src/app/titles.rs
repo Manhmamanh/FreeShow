@@ -2,7 +2,8 @@
 //! guest's own name), and titles built on the user's files — a transparent PNG frame, a video with
 //! an alpha channel, or an HTML template (CasparCG / SPX) — plus the layers those files play on.
 
-use super::live::{card, color_button, style_editor};
+use super::icons::Icon;
+use super::live::{color_button, detail};
 use super::{App, ACCENT, BORDER, MUTED, PANEL2, WARN};
 use crate::overlay::{self, LowerThird, TitleDesign};
 use crate::titlemedia::{self, Clip, Template, TemplateInfo, CLIP_ID, HTML_ID};
@@ -168,7 +169,9 @@ impl App {
             TitleDesign::Html => t.template.as_ref().map(|p| p.page.status().label()).filter(|s| !s.is_empty()),
             _ => None,
         };
-        card(ui, "👤 Tên khách / tiêu đề", Some(&mut on), |ui| {
+        let mut look = std::mem::take(&mut l.style);
+        let style = (l.design != TitleDesign::Html).then_some(("lower", &mut look, true));
+        detail(ui, Icon::Person, "Tên khách / tiêu đề", &mut on, style, 470.0, |ui| {
             ui.add(egui::TextEdit::singleline(&mut l.name).hint_text("Họ tên").desired_width(f32::INFINITY));
             ui.add(egui::TextEdit::singleline(&mut l.title).hint_text("Chức danh / đơn vị").desired_width(f32::INFINITY));
 
@@ -249,10 +252,8 @@ impl App {
                     ui.label(RichText::new("chữ").small().color(MUTED));
                 });
             }
-            if l.design != TitleDesign::Html {
-                style_editor(ui, "lower", &mut l.style, true);
-            }
         });
+        l.style = look;
         l.enabled = on;
         match act {
             Some(Act::Next) => {

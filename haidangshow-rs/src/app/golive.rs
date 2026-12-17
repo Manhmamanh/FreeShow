@@ -2,7 +2,7 @@
 //! reconnection. The stream keys stay in the local settings file and are hidden on screen.
 
 use super::live::switch;
-use super::{App, Dock, ACCENT, BG, BORDER, MUTED, PANEL2, PGM, PVW, WARN};
+use super::{App, Dock, ACCENT, BG, BORDER, MUTED, PGM, PVW, WARN};
 use crate::gpu::FrameSlot;
 use crate::stream::{self, Platform, Quality, Streamer, Target};
 use eframe::egui::{self, Color32, RichText, Stroke};
@@ -151,13 +151,13 @@ impl App {
     /// header button next to REC
     pub(super) fn live_button(&mut self, ui: &mut egui::Ui) {
         let reconnecting = self.golive.want && self.golive.streamer.is_none();
-        let (text, fill, color) = match &self.golive.streamer {
-            Some(s) => (format!("📡 LIVE {}", fmt_time(s.elapsed())), PGM, Color32::WHITE),
-            None if reconnecting => ("📡 Đang nối lại…".to_string(), WARN, Color32::BLACK),
-            None => ("📡 LIVE".to_string(), PANEL2, MUTED),
+        let (text, fill) = match &self.golive.streamer {
+            Some(s) => (format!("LIVE {}", fmt_time(s.elapsed())), Some(PGM)),
+            None if reconnecting => ("Đang nối lại…".to_string(), Some(WARN)),
+            None => ("LIVE".to_string(), None),
         };
         let tip = if self.golive.want { "Đang phát — bấm để xem trạng thái / dừng" } else { "Phát trực tiếp lên YouTube, Facebook, TikTok, RTMP, OBS" };
-        if ui.add(egui::Button::new(RichText::new(text).color(color)).fill(fill)).on_hover_text(tip).clicked() {
+        if super::icons::pill(ui, Some(super::icons::Icon::Live), &text, super::icons::Pill::status(fill)).on_hover_text(tip).clicked() {
             let ready = { stream::outputs(&self.state.settings.stream) };
             if self.golive.want || ready.0.is_empty() || !ready.1.is_empty() {
                 self.dock = Dock::Live;
