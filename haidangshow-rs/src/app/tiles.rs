@@ -19,7 +19,7 @@ impl Group {
 
     pub(super) fn of(kind: InputKind) -> Group {
         match kind {
-            InputKind::Camera | InputKind::Screen | InputKind::Window | InputKind::Ndi => Group::Camera,
+            InputKind::Camera | InputKind::Screen | InputKind::Window | InputKind::Ndi | InputKind::Stream => Group::Camera,
             InputKind::Document | InputKind::Web => Group::Present,
             InputKind::Video | InputKind::Image | InputKind::TestPattern => Group::Media,
             InputKind::Guest => Group::Guest,
@@ -225,6 +225,7 @@ impl App {
                             InputKind::Web => ("🌐", String::new()),
                             InputKind::Window => ("💻", String::new()),
                             InputKind::Ndi => ("📡", String::new()),
+                            InputKind::Stream => ("📡", crate::netstream::protocol(&input.source).unwrap_or("").to_string()),
                             InputKind::Guest => ("👤", String::new()),
                             _ => ("🎬", String::new()),
                         };

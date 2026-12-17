@@ -8,6 +8,7 @@ pub mod source;
 pub mod state;
 pub mod web;
 pub mod titlemedia;
+pub mod netstream;
 pub mod layout;
 pub mod document;
 pub mod files;

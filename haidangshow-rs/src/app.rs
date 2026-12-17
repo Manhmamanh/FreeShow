@@ -203,6 +203,25 @@ pub struct App {
     stinger_len: Option<(String, f32)>,
     /// preset file opened / saved last
     preset_path: Option<PathBuf>,
+    stream_form: StreamForm,
+}
+
+/// form of Thêm nguồn → luồng mạng
+struct StreamForm {
+    srt: bool,
+    listener: bool,
+    host: String,
+    port: u16,
+    latency: u32,
+    pass: String,
+    url: String,
+    name: String,
+}
+
+impl Default for StreamForm {
+    fn default() -> Self {
+        Self { srt: true, listener: true, host: String::new(), port: 9000, latency: 200, pass: String::new(), url: String::new(), name: String::new() }
+    }
 }
 
 /// compositor id of the stinger video
@@ -292,6 +311,7 @@ impl App {
             stinger: None,
             stinger_len: None,
             preset_path: None,
+            stream_form: StreamForm::default(),
         };
         app.refresh_devices();
         if ffmpeg::ffmpeg_path().is_none() {
@@ -449,6 +469,7 @@ impl App {
                         run.window = Some(cap);
                         Ok(())
                     }
+                    InputKind::Stream => Source::stream(&input.source, w.min(1920), h.min(1920), fps, self.engine.channel(input.id)).map(|s| run.picture = Some(Arc::new(s))),
                     InputKind::Ndi => {
                         let (source, pusher) = Source::pushed(pw, ph);
                         let channel = self.engine.channel(input.id);
@@ -498,7 +519,7 @@ impl App {
             if let Some(p) = &run.picture {
                 if let Some(e) = p.error() {
                     run.error = Some(e);
-                } else if matches!(input.kind, InputKind::Camera | InputKind::Image | InputKind::Video) {
+                } else if matches!(input.kind, InputKind::Camera | InputKind::Image | InputKind::Video | InputKind::Stream) {
                     // the camera reconnected on its own / the picture finished loading
                     run.error = None;
                 }
@@ -1494,10 +1515,90 @@ impl App {
                 }
             }
         }
+        ui.add_space(8.0);
+        self.stream_section(ui);
         ui.add_space(4.0);
         if ui.link("Phát Program ra NDI / chọn màn hình xuất → Cài đặt").clicked() {
             self.dock = Dock::Settings;
         }
+    }
+
+    /// Thêm nguồn → luồng mạng: SRT (chờ / gọi), RTSP, RTMP, HLS
+    fn stream_section(&mut self, ui: &mut egui::Ui) {
+        Self::section(ui, "Luồng mạng: SRT · RTSP · RTMP · HLS", "Camera IP / PTZ, điện thoại (Larix Broadcaster), OBS hoặc máy khác gửi hình qua mạng");
+        let f = &mut self.stream_form;
+        ui.horizontal(|ui| {
+            for (on, label, tip) in [(true, "SRT: chờ máy gửi", "Máy này mở cổng, điện thoại / OBS / encoder gửi vào (dễ nhất)"), (false, "SRT: gọi tới máy gửi", "Máy gửi đang chờ (listener), máy này gọi tới")] {
+                if ui.selectable_label(f.srt && f.listener == on, label).on_hover_text(tip).clicked() {
+                    f.srt = true;
+                    f.listener = on;
+                }
+            }
+            if ui.selectable_label(!f.srt, "RTSP / RTMP / HLS / UDP").on_hover_text("Dán địa chỉ của camera IP / luồng").clicked() {
+                f.srt = false;
+            }
+        });
+        if f.srt {
+            ui.horizontal(|ui| {
+                if !f.listener {
+                    ui.label("Máy gửi:");
+                    ui.add(egui::TextEdit::singleline(&mut f.host).hint_text("192.168.1.20").desired_width(130.0));
+                }
+                ui.label("Cổng:");
+                ui.add(egui::DragValue::new(&mut f.port).range(1024..=65535));
+                ui.label("Độ trễ:");
+                ui.add(egui::DragValue::new(&mut f.latency).range(20..=4000).suffix(" ms")).on_hover_text("Mạng yếu / 4G: tăng lên 300–1000 ms");
+                ui.label("Mật khẩu:");
+                ui.add(egui::TextEdit::singleline(&mut f.pass).hint_text("không bắt buộc, 10–79 ký tự").password(true).desired_width(150.0));
+            });
+            if f.listener {
+                let ip = crate::remote::local_ip();
+                let send = format!("srt://{ip}:{}{}", f.port, if f.pass.is_empty() { String::new() } else { format!("?passphrase={}", f.pass.replace('&', "%26")) });
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Trên máy gửi (Larix / OBS / encoder) nhập:").small().color(MUTED));
+                    ui.label(RichText::new(&send).monospace().small().color(PVW));
+                    if ui.small_button("Copy").clicked() {
+                        ui.ctx().copy_text(send.clone());
+                    }
+                });
+            }
+        } else {
+            ui.add(egui::TextEdit::singleline(&mut f.url).hint_text("rtsp://admin:matkhau@192.168.1.64:554/Streaming/Channels/101  ·  https://…/index.m3u8").desired_width(ui.available_width()));
+        }
+        let url = if f.srt {
+            let pass = f.pass.trim();
+            crate::netstream::SrtUrl { listener: f.listener, host: if f.listener { "0.0.0.0".into() } else { f.host.trim().into() }, port: f.port, passphrase: (!pass.is_empty()).then(|| pass.to_string()), latency_ms: f.latency, stream_id: None }.to_url()
+        } else {
+            f.url.trim().to_string()
+        };
+        let problem = if f.srt {
+            if !f.listener && f.host.trim().is_empty() {
+                Some("Nhập địa chỉ máy gửi")
+            } else if !f.pass.is_empty() && !(10..=79).contains(&f.pass.chars().count()) {
+                Some("Mật khẩu SRT phải dài 10–79 ký tự")
+            } else {
+                None
+            }
+        } else if crate::netstream::protocol(&url).is_none() {
+            Some("Địa chỉ phải bắt đầu bằng rtsp://, rtmp://, srt://, udp://, http(s)://")
+        } else {
+            None
+        };
+        ui.horizontal(|ui| {
+            ui.add(egui::TextEdit::singleline(&mut self.stream_form.name).hint_text("Tên nguồn (vd. Camera sân khấu)").desired_width(220.0));
+            if ui.add_enabled(problem.is_none(), egui::Button::new(RichText::new("+ Thêm luồng").color(Color32::WHITE)).fill(ACCENT)).clicked() {
+                let name = if self.stream_form.name.trim().is_empty() {
+                    crate::netstream::SrtUrl::parse(&url).map(|u| u.describe()).unwrap_or_else(|| format!("{} {}", crate::netstream::protocol(&url).unwrap_or(""), self.state.inputs.len() + 1))
+                } else {
+                    self.stream_form.name.trim().to_string()
+                };
+                self.add_input(name, InputKind::Stream, url.clone());
+                self.stream_form.name.clear();
+            }
+            if let Some(p) = problem {
+                ui.label(RichText::new(p).small().color(WARN));
+            }
+        });
     }
 
     fn tab_other(&mut self, ui: &mut egui::Ui) {
@@ -1753,7 +1854,7 @@ impl App {
                     ui.close_menu();
                 }
             }
-            InputKind::Window | InputKind::Ndi | InputKind::Camera | InputKind::Screen if ui.button("⟳  Mở lại nguồn").clicked() => {
+            InputKind::Window | InputKind::Ndi | InputKind::Stream | InputKind::Camera | InputKind::Screen if ui.button("⟳  Mở lại nguồn").clicked() => {
                 self.stop_running(id);
                 ui.close_menu();
             }

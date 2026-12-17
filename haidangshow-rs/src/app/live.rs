@@ -433,7 +433,7 @@ impl App {
     fn state_json(&self) -> String {
         let (timer, _, _) = self.live.timer.display(&self.state.overlays.timer, now_secs());
         let inputs: Vec<serde_json::Value> = self.state.inputs.iter().enumerate().filter(|(_, i)| i.kind.has_picture()).map(|(n, i)| serde_json::json!({"n": n + 1, "id": i.id, "name": i.name, "kind": i.kind.label()})).collect();
-        let audio: Vec<serde_json::Value> = self.state.inputs.iter().enumerate().filter(|(_, i)| matches!(i.kind, InputKind::Microphone | InputKind::AudioFile | InputKind::Video | InputKind::Guest | InputKind::Ndi) || i.linked_mic.is_some()).map(|(n, i)| serde_json::json!({"n": n + 1, "id": i.id, "name": i.name, "muted": i.muted})).collect();
+        let audio: Vec<serde_json::Value> = self.state.inputs.iter().enumerate().filter(|(_, i)| matches!(i.kind, InputKind::Microphone | InputKind::AudioFile | InputKind::Video | InputKind::Guest | InputKind::Ndi | InputKind::Stream) || i.linked_mic.is_some()).map(|(n, i)| serde_json::json!({"n": n + 1, "id": i.id, "name": i.name, "muted": i.muted})).collect();
         let rec = match &self.recording {
             Some((r, _)) => {
                 let s = r.elapsed().as_secs();

@@ -194,6 +194,17 @@ impl Source {
         Ok(Self { shared, child: None, fifo: None, width: w, height: h })
     }
 
+    /// network stream (SRT, RTSP, RTMP, HLS…), reconnecting by itself; its sound goes to `audio`
+    pub fn stream(url: &str, w: u32, h: u32, fps: u32, audio: Arc<Channel>) -> Result<Self, String> {
+        ffmpeg::ffmpeg_path().ok_or("Chưa có FFmpeg")?;
+        let shared = Arc::new(Shared::default());
+        *shared.error.lock().unwrap() = Some(crate::netstream::waiting_text(url));
+        let s = shared.clone();
+        let url = url.to_string();
+        std::thread::Builder::new().name("net-stream".into()).spawn(move || stream_loop(&url, w, h, fps, &s, audio)).map_err(|e| e.to_string())?;
+        Ok(Self { shared, child: None, fifo: None, width: w, height: h })
+    }
+
     /// picture fed from elsewhere (remote guests): frames of exactly `w`x`h` I420 go in through the pusher
     pub fn pushed(w: u32, h: u32) -> (Self, FramePusher) {
         let shared = Arc::new(Shared::default());
@@ -403,6 +414,128 @@ fn camera_loop(source: &str, w: u32, h: u32, fps: u32, s: &Arc<Shared>) {
         set_error(Some(ffmpeg::camera_error(&lines)));
         // keep trying (camera busy in another app, unplugged): slower and slower, at most every 5 s
         std::thread::sleep(std::time::Duration::from_millis((500 * failures as u64).min(5000)));
+    }
+}
+
+/// a network stream, opened again after every drop until the source is closed
+fn stream_loop(url: &str, w: u32, h: u32, fps: u32, s: &Arc<Shared>, audio: Arc<Channel>) {
+    use std::io::Write;
+    let srt = crate::netstream::SrtUrl::parse(url);
+    let mut seq = s.frames.load(Ordering::Relaxed);
+    let mut failures = 0u64;
+    // FFmpeg refuses an empty sound output: streams without sound are opened again without it
+    let mut with_sound = true;
+    while !s.stop.load(Ordering::Relaxed) {
+        let Some(mut cmd) = ffmpeg::command() else { return };
+        cmd.arg("-y");
+        match &srt {
+            Some(_) => {
+                cmd.args(["-probesize", "1000000", "-analyzeduration", "1000000", "-f", "mpegts", "-i", "pipe:0"]);
+            }
+            None => {
+                cmd.args(crate::netstream::ffmpeg_input_args(url));
+            }
+        }
+        let filter = format!("scale={w}:{h}:force_original_aspect_ratio=decrease:flags=fast_bilinear,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,fps={fps},format=yuv420p");
+        cmd.args(["-map", "0:v:0", "-vf", &filter, "-f", "rawvideo", "pipe:1"]);
+        let fifo = if with_sound { make_fifo("stream-audio").ok() } else { None };
+        if let Some(f) = &fifo {
+            // "?": a stream without sound is fine
+            cmd.args(["-map", "0:a:0?", "-f", "f32le", "-ar", &SAMPLE_RATE.to_string(), "-ac", &CHANNELS.to_string()]);
+            cmd.arg(f);
+        }
+        cmd.stdin(if srt.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                *s.error.lock().unwrap() = Some(format!("Không chạy được FFmpeg: {e}"));
+                return;
+            }
+        };
+        let last_error = Arc::new(Mutex::new(String::new()));
+        if let Some(stderr) = child.stderr.take() {
+            let le = last_error.clone();
+            std::thread::spawn(move || {
+                for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                    log::warn!("stream ffmpeg: {line}");
+                    *le.lock().unwrap() = line;
+                }
+            });
+        }
+        if let Some(path) = fifo.clone() {
+            let (channel, sh) = (audio.clone(), s.clone());
+            std::thread::spawn(move || read_pcm(std::fs::File::open(&path), channel, sh));
+        }
+        // SRT: received here, handed to FFmpeg
+        let srt_thread = match (&srt, child.stdin.take()) {
+            (Some(u), Some(mut stdin)) => {
+                let (u, sh) = (u.clone(), s.clone());
+                Some(std::thread::spawn(move || {
+                    let r = crate::netstream::srt_receive(&u, &sh.stop, || *sh.error.lock().unwrap() = Some("SRT đã kết nối, đang nhận hình…".into()), |bytes| stdin.write_all(bytes).is_ok());
+                    if let Err(e) = r {
+                        *sh.error.lock().unwrap() = Some(e);
+                    }
+                    // dropping stdin ends FFmpeg
+                }))
+            }
+            _ => None,
+        };
+        let mut stdout = child.stdout.take();
+        *s.process.lock().unwrap() = Some(child);
+        let size = i420_size(w, h);
+        let mut got = 0u64;
+        if let Some(out) = stdout.as_mut() {
+            loop {
+                let mut buf = vec![0u8; size];
+                if out.read_exact(&mut buf).is_err() || s.stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                seq += 1;
+                got += 1;
+                if got == 1 {
+                    *s.error.lock().unwrap() = None;
+                    failures = 0;
+                }
+                let frame = Frame { width: w, height: h, format: PixelFormat::I420, data: Arc::new(buf), seq };
+                s.taps.lock().unwrap().retain(|tx| !matches!(tx.try_send(frame.clone()), Err(crossbeam_channel::TrySendError::Disconnected(_))));
+                *s.latest.lock().unwrap() = Some(frame);
+                s.frames.store(seq, Ordering::Relaxed);
+            }
+        }
+        if let Some(mut c) = s.process.lock().unwrap().take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+        if let Some(f) = fifo {
+            let _ = std::fs::OpenOptions::new().write(true).custom_flags_nonblock().open(&f);
+            let _ = std::fs::remove_file(f);
+        }
+        if let Some(t) = srt_thread {
+            let _ = t.join();
+        }
+        if s.stop.load(Ordering::Relaxed) {
+            break;
+        }
+        failures += 1;
+        let why = last_error.lock().unwrap().clone();
+        if why.contains("does not contain any stream") {
+            with_sound = false;
+            failures = 0;
+            continue;
+        }
+        let mut err = s.error.lock().unwrap();
+        if got > 0 || err.is_none() {
+            *err = Some(if why.is_empty() { format!("Mất tín hiệu — {}", crate::netstream::waiting_text(url)) } else { format!("Mất tín hiệu ({}) — đang thử lại…", why.chars().take(80).collect::<String>()) });
+        } else if !why.is_empty() && srt.is_none() {
+            *err = Some(format!("{} — đang thử lại…", why.chars().take(90).collect::<String>()));
+        }
+        drop(err);
+        // SRT listener: open again at once (the sender calls back); others: wait a little more each time
+        let wait = if srt.as_ref().is_some_and(|u| u.listener) { 300 } else { (1000 * failures).min(5000) };
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(wait);
+        while std::time::Instant::now() < until && !s.stop.load(Ordering::Relaxed) {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
     }
 }
 
@@ -617,6 +750,50 @@ mod tests {
     }
 
     /// opening a video must not wait for FFmpeg to look into the file
+    /// network inputs end to end: SRT (built-in receiver) and UDP (FFmpeg), picture and sound,
+    /// and the SRT listener takes a second connection after the first sender stopped
+    #[test]
+    #[ignore]
+    fn live_network_streams_deliver_picture_and_sound() {
+        let Some(ff) = ffmpeg::ffmpeg_path() else { return };
+        let send = |to: &str, secs: &str| {
+            std::process::Command::new(&ff)
+                .args(["-hide_banner", "-loglevel", "error", "-re", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=25", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-t", secs, "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-f", "mpegts", to])
+                .spawn()
+                .unwrap()
+        };
+        for (listen, to) in [("srt://0.0.0.0:9131?mode=listener", "srt://127.0.0.1:9131?mode=caller"), ("udp://127.0.0.1:9132", "udp://127.0.0.1:9132?pkt_size=1316")] {
+            let engine = crate::audio::Engine::start(false);
+            let ch = engine.channel(1);
+            let tap = ch.tap();
+            let src = Source::stream(listen, 160, 90, 25, ch.clone()).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(800));
+            let mut tx = send(to, "3");
+            assert!(wait_for(|| src.frame_count() > 10, 12), "{listen}: frames {} err {:?}", src.frame_count(), src.error());
+            let sound: f32 = tap.try_iter().flat_map(|b| b.iter().copied().collect::<Vec<_>>()).fold(0.0, |m, v| m.max(v.abs()));
+            assert!(sound > 0.05, "{listen}: sound {sound}");
+            let _ = tx.wait();
+            if listen.starts_with("udp") {
+                // a stream without sound (most IP cameras) still gives pictures
+                let before = src.frame_count();
+                let mut tx = std::process::Command::new(&ff)
+                    .args(["-hide_banner", "-loglevel", "error", "-re", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=25", "-t", "5", "-c:v", "libx264", "-preset", "ultrafast", "-f", "mpegts", to])
+                    .spawn()
+                    .unwrap();
+                assert!(wait_for(|| src.frame_count() > before + 10, 20), "no-sound stream: err {:?}", src.error());
+                let _ = tx.wait();
+            }
+            if listen.starts_with("srt") {
+                // the sender stopped; a new one connects again
+                let before = src.frame_count();
+                std::thread::sleep(std::time::Duration::from_millis(1500));
+                let mut tx = send(to, "2");
+                assert!(wait_for(|| src.frame_count() > before + 10, 15), "srt reconnect: err {:?}", src.error());
+                let _ = tx.wait();
+            }
+        }
+    }
+
     #[test]
     fn video_opens_without_blocking() {
         if ffmpeg::ffmpeg_path().is_none() {

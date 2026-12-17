@@ -180,7 +180,7 @@ impl App {
                     InputKind::AudioFile => "🎵",
                     InputKind::Guest => "👤",
                     InputKind::Video => "🎬",
-                    InputKind::Ndi => "📡",
+                    InputKind::Ndi | InputKind::Stream => "📡",
                     _ => "📷",
                 };
                 ui.label(RichText::new(icon).size(14.0));

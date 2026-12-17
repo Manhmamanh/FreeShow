@@ -82,7 +82,7 @@ impl App {
                 .state
                 .inputs
                 .iter()
-                .filter(|i| matches!(i.kind, crate::state::InputKind::Camera | crate::state::InputKind::Guest | crate::state::InputKind::Ndi))
+                .filter(|i| matches!(i.kind, crate::state::InputKind::Camera | crate::state::InputKind::Guest | crate::state::InputKind::Ndi | crate::state::InputKind::Stream))
                 .filter(|i| kind == SceneKind::Grid || Some(i.id) != program)
                 .map(|i| i.id)
                 .take(want)

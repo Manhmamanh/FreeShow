@@ -28,6 +28,8 @@ pub enum InputKind {
     Window,
     /// NDI source on the network; `source` is its NDI name
     Ndi,
+    /// network stream (SRT, RTSP, RTMP, HLS…); `source` is the address
+    Stream,
 }
 
 impl InputKind {
@@ -48,6 +50,7 @@ impl InputKind {
             InputKind::Web => "Website",
             InputKind::Window => "Cửa sổ",
             InputKind::Ndi => "NDI",
+            InputKind::Stream => "Luồng mạng",
         }
     }
 }
@@ -166,7 +169,7 @@ impl Input {
         (c.iter().zip(FULL_CROP).any(|(a, b)| (a - b).abs() > 1e-4)).then_some(c)
     }
     pub fn has_sound(&self) -> bool {
-        matches!(self.kind, InputKind::Video | InputKind::Microphone | InputKind::AudioFile | InputKind::Guest | InputKind::Ndi) || self.linked_mic.is_some()
+        matches!(self.kind, InputKind::Video | InputKind::Microphone | InputKind::AudioFile | InputKind::Guest | InputKind::Ndi | InputKind::Stream) || self.linked_mic.is_some()
     }
 }
 

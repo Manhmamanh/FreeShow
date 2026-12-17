@@ -34,7 +34,7 @@ impl Default for ProgramStatus {
 
 /// sources that should keep sending frames (a still image or a slide does not)
 fn moving(kind: InputKind) -> bool {
-    matches!(kind, InputKind::Camera | InputKind::Screen | InputKind::TestPattern | InputKind::Video | InputKind::Guest | InputKind::Ndi)
+    matches!(kind, InputKind::Camera | InputKind::Screen | InputKind::TestPattern | InputKind::Video | InputKind::Guest | InputKind::Ndi | InputKind::Stream)
 }
 
 fn mmss(d: Duration) -> String {
