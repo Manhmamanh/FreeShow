@@ -217,6 +217,14 @@ pub fn camera_error(lines: &[String]) -> String {
     }
 }
 
+/// The tests that run a real-time FFmpeg encode take turns: several at once on a small CI
+/// machine starve each other (and the VideoToolbox sessions) and miss their timing checks.
+#[cfg(test)]
+pub(crate) fn encoder_test_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

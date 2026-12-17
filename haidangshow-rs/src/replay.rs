@@ -286,6 +286,7 @@ mod tests {
         if crate::ffmpeg::command().is_none() {
             return;
         }
+        let _turn = crate::ffmpeg::encoder_test_lock();
         let (w, h) = (320, 180);
         let (src, pusher) = Source::pushed(w, h);
         let rec = Recorder::start(src.tap(), 10.0, 25);

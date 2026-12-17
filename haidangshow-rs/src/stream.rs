@@ -362,6 +362,7 @@ mod tests {
     #[test]
     fn streams_to_rtmp_and_udp() {
         let Some(ff) = crate::ffmpeg::ffmpeg_path() else { return };
+        let _turn = crate::ffmpeg::encoder_test_lock();
         let dir = std::env::temp_dir().join(format!("hds-live-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let free = || std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();

@@ -226,6 +226,7 @@ mod tests {
         if crate::ffmpeg::command().is_none() {
             return;
         }
+        let _turn = crate::ffmpeg::encoder_test_lock();
         let dir = std::env::temp_dir().join(format!("hds-vert-{}", std::process::id()));
         let path = dir.join("v.mp4");
         let (w, h) = (1280u32, 720u32);
@@ -233,7 +234,8 @@ mod tests {
         let rec = start_recording(path.clone(), crop.strip, 30, 2000, None).unwrap();
         crop.add_sink(rec.frame_slot());
         let frame = Arc::new(vec![128u8; crate::source::i420_size(w, h)]);
-        for _ in 0..30 {
+        // 2 s of pictures: a slow (virtual machine) encoder can hold its first packets a while
+        for _ in 0..60 {
             *crop.tap.lock().unwrap() = Some(frame.clone());
             std::thread::sleep(Duration::from_millis(33));
         }

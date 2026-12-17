@@ -373,6 +373,7 @@ mod tests {
         if !has_tools() {
             return;
         }
+        let _turn = crate::ffmpeg::encoder_test_lock();
         let engine = Engine::start(false);
         let ch = engine.channel(1);
         ch.set_gain(1.0);
@@ -413,6 +414,7 @@ mod tests {
         if !has_tools() {
             return;
         }
+        let _turn = crate::ffmpeg::encoder_test_lock();
         let engine = Engine::start(false);
         let dir = std::env::temp_dir().join(format!("hds-rec2-{}", std::process::id()));
         let path = dir.join("empty.mp4");
