@@ -3,8 +3,8 @@ name: Haidangshow Mixer (Rust) macOS build
 # Builds the native Rust mixer (haidangshow-rs) as an ad-hoc signed .app inside a .dmg,
 # with a static FFmpeg bundled in Contents/Resources. Attached to the "rust-mixer-latest" pre-release
 # only from feature/rust-mixer; build/* branches produce the .dmg as a workflow artifact only.
-# The .dmg is published (artifact HaidangshowMixer-macOS-arm64 / release) only once the tests on
-# the x64 runner have passed: the "publish" job needs every macOS job.
+# Both .dmg files (arm64 and x64) are published (artifacts HaidangshowMixer-macOS-* / release) only
+# once the tests on the x64 runner have passed: the "publish" job needs every macOS job.
 on:
   push:
     branches:
@@ -45,12 +45,12 @@ jobs:
             target: aarch64-apple-darwin
             native: false
             publish: true
-          # x64: tests only for now (no .dmg published)
+          # x64: runs the tests, then builds the Intel .dmg
           - arch: x64
             runner: macos-15-intel
             target: x86_64-apple-darwin
             native: true
-            publish: false
+            publish: true
     defaults:
       run:
         working-directory: haidangshow-rs
@@ -144,7 +144,7 @@ jobs:
             echo "::error title=Build log (${{ matrix.arch }}) ${c#chunk_}::$msg"
           done
 
-  # runs only when every macOS job (the arm64 build and the x64 tests) succeeded
+  # runs only when every macOS job (both builds and the x64 tests) succeeded
   publish:
     name: Publish .dmg (tests passed)
     needs: mac
@@ -153,12 +153,20 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: untested-dmg-arm64
+          pattern: untested-dmg-*
+          merge-multiple: true
 
       - uses: actions/upload-artifact@v4
         with:
           name: HaidangshowMixer-macOS-arm64
           path: HaidangshowMixer-arm64.dmg
+          if-no-files-found: error
+          retention-days: 14
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HaidangshowMixer-macOS-x64
+          path: HaidangshowMixer-x64.dmg
           if-no-files-found: error
           retention-days: 14
 
@@ -170,7 +178,7 @@ jobs:
             gh api -X DELETE "repos/${{ github.repository }}/actions/artifacts/$id" || true
           done
 
-      - name: Attach .dmg to the rust-mixer-latest pre-release
+      - name: Attach both .dmg files to the rust-mixer-latest pre-release
         if: github.ref == 'refs/heads/feature/rust-mixer'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -181,7 +189,10 @@ jobs:
             gh release create "$RELEASE_TAG" --prerelease --target "$GITHUB_SHA" \
               --title "Haidangshow Mixer – Rust (test build)" --notes "$NOTES" || true
           fi
-          for attempt in 1 2 3 4; do
-            gh release upload "$RELEASE_TAG" "HaidangshowMixer-arm64.dmg" --clobber && break
-            echo "upload failed (attempt $attempt), retrying"; sleep $((attempt * 10))
+          for dmg in HaidangshowMixer-arm64.dmg HaidangshowMixer-x64.dmg; do
+            for attempt in 1 2 3 4; do
+              gh release upload "$RELEASE_TAG" "$dmg" --clobber && break
+              if [ "$attempt" = 4 ]; then echo "::error::upload of $dmg failed"; exit 1; fi
+              echo "upload of $dmg failed (attempt $attempt), retrying"; sleep $((attempt * 10))
+            done
           done
