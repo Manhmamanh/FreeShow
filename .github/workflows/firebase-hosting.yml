@@ -1,11 +1,15 @@
-name: Deploy to Firebase Hosting
+name: Haidangshow site to Firebase Hosting
 
-# Every push to main puts the site live at https://haidangshow-mixer.web.app;
-# every pull request gets its own preview link, posted as a comment on the PR.
+# Every push to site/haidangshow that touches the site puts it live at
+# https://haidangshow-mixer.web.app; a pull request into that branch gets a preview link.
 on:
   push:
-    branches: [main]
+    branches: [site/haidangshow]
+    paths:
+      - "haidangshow-site/**"
+      - ".github/workflows/firebase-hosting.yml"
   pull_request:
+    branches: [site/haidangshow]
   workflow_dispatch:
 
 jobs:
@@ -17,12 +21,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Build index.html from src/
-        run: python3 src/build.py
+        run: python3 haidangshow-site/src/build.py
       - uses: FirebaseExtended/action-hosting-deploy@v0
         with:
           repoToken: ${{ secrets.GITHUB_TOKEN }}
           firebaseServiceAccount: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
           projectId: f88checklink-db
+          entryPoint: haidangshow-site
           channelId: live
 
   preview:
@@ -35,10 +40,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Build index.html from src/
-        run: python3 src/build.py
+        run: python3 haidangshow-site/src/build.py
       - uses: FirebaseExtended/action-hosting-deploy@v0
         with:
           repoToken: ${{ secrets.GITHUB_TOKEN }}
           firebaseServiceAccount: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
           projectId: f88checklink-db
+          entryPoint: haidangshow-site
           expires: 7d
