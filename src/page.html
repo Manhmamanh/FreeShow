@@ -1,0 +1,892 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Haidangshow Mixer</title>
+<meta name="claude:search" content="Trang giới thiệu và tài liệu của Haidangshow Mixer, bàn trộn hình livestream tiếng Việt chạy native trên macOS. Có màn hình Program động với các hiệu ứng chuyển cảnh, demo bố cục, ảnh chụp app thật, popup xem chi tiết, hướng dẫn cài đặt, tài liệu thu gọn có tìm kiếm và nút tải bản Mac. Giống trang sản phẩm của các phần mềm sản xuất video trực tiếp như vMix hay OBS.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600&display=swap">
+<style>
+:root{color-scheme:dark;--bg:#07152c;--bg2:#0a1c38;--card:#0d2245;--line:#1b375f;--ink:#eef3fa;--mut:#9fb0c9;--or:#f37021;--or2:#ff9a4d;--red:#e5302a;--grn:#1fb25a;--brand:#003a70;--ff:"Inter",system-ui,-apple-system,"Segoe UI",sans-serif}
+:root[data-theme=light],:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-behavior:smooth;scroll-padding-top:76px}
+body{margin:0;background:var(--bg);color:var(--ink);font:400 16px/1.65 var(--ff);overflow-x:clip;-webkit-font-smoothing:antialiased}
+img{max-width:100%;height:auto;display:block}
+[hidden]{display:none!important}
+a{color:var(--or2)}
+b,strong{font-weight:600}
+h1,h2,h3,h4{margin:0;font-weight:600;letter-spacing:-.022em}
+h1{font-size:clamp(34px,4.4vw,50px);line-height:1.08}
+h2{font-size:clamp(28px,3vw,38px);line-height:1.15}
+h3{font-size:18px;line-height:1.35;letter-spacing:-.01em}
+p{margin:0}
+.band{padding-block:clamp(56px,7vw,104px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1200px;margin:0 auto}
+.lead{font-size:clamp(16.5px,1.4vw,18px);font-weight:300;color:var(--mut);max-width:58ch}
+.sec-head{display:grid;gap:12px;margin-bottom:clamp(28px,4vw,44px);max-width:720px}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:9px;min-height:46px;padding:0 20px;border-radius:10px;font:500 15px/1.2 var(--ff);text-decoration:none;border:0;cursor:pointer;color:var(--ink);background:#14305a}
+.btn.pri{background:var(--or);color:#fff}
+.btn.pri:hover{background:#ff7f33}
+.btn.ghost{background:transparent;box-shadow:inset 0 0 0 1px #34557f}
+.btn.ghost:hover{box-shadow:inset 0 0 0 1px #6d8fbb}
+.btn small{font-weight:400;opacity:.75}
+.link{background:none;border:0;padding:0;min-height:44px;color:var(--or2);font:500 15px/1.2 var(--ff);cursor:pointer;display:inline-flex;align-items:center;gap:6px;text-decoration:none}
+.link:hover{color:#ffb680}
+.btn:focus-visible,button:focus-visible,a:focus-visible,input:focus-visible,summary:focus-visible{outline:2px solid #8cc4ff;outline-offset:2px}
+svg.i{width:18px;height:18px;flex:none}
+code,kbd{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.9em}
+kbd{background:#11294d;border:1px solid #2a4a78;border-bottom-width:2px;border-radius:5px;padding:1px 6px;white-space:nowrap}
+code{background:#0f2647;border-radius:5px;padding:1px 6px;overflow-wrap:anywhere}
+.note{font-size:13.5px;color:#7f92b0}
+
+/* header */
+header{position:sticky;top:0;z-index:50;background:rgba(7,21,44,.92);backdrop-filter:blur(10px);border-bottom:1px solid #13294a}
+.hd{max-width:1200px;margin:0 auto;display:flex;align-items:center;gap:20px;padding:10px max(5vw,16px)}
+@media(min-width:1260px){.hd{padding-inline:0}}
+.brand{display:flex;align-items:center;gap:10px;color:var(--ink);text-decoration:none;font-weight:600;font-size:16.5px;letter-spacing:-.01em;flex:none}
+.brand img{width:30px;height:30px;border-radius:8px}
+.brand span{color:var(--or2);font-weight:400}
+nav.scroll{display:flex;gap:2px;overflow-x:auto;scrollbar-width:none;flex:1}
+nav.scroll a{flex:none;color:var(--mut);text-decoration:none;padding:9px 11px;border-radius:8px;font-size:14.5px}
+nav.scroll a:hover{color:var(--ink);background:#0f2547}
+.hd .btn{min-height:40px;padding:0 16px;flex:none}
+@media(max-width:720px){.hd{flex-wrap:wrap;gap:2px 10px;padding-block:8px 2px}.hd .btn{margin-left:auto;padding:0 12px}nav.scroll{order:3;flex-basis:100%;margin-inline:-8px}nav.scroll a{padding:8px 9px}}
+
+/* hero */
+.hero{background:radial-gradient(900px 520px at 82% 8%,#0d3468 0%,transparent 62%),var(--bg)}
+.hero .wrap{display:grid;gap:clamp(32px,4vw,56px);align-items:center}
+@media(min-width:1020px){.hero .wrap{grid-template-columns:minmax(0,5fr) minmax(0,7fr)}}
+.chip{display:inline-flex;align-items:center;gap:8px;font-size:13px;font-weight:500;color:#ffcfae;background:#2a1708;border:1px solid #4d2a10;border-radius:99px;padding:5px 12px;width:max-content;max-width:100%}
+.chip i{width:7px;height:7px;border-radius:50%;background:var(--red)}
+.hero-copy{display:grid;gap:22px;justify-items:start}
+.cta{display:flex;flex-wrap:wrap;gap:10px}
+.facts{display:flex;flex-wrap:wrap;gap:6px 20px;color:var(--mut);font-size:14px;padding:0;margin:0;list-style:none;font-weight:300}
+.facts li{display:flex;align-items:center;gap:8px}
+.facts li::before{content:"";width:5px;height:5px;border-radius:50%;background:var(--or)}
+
+/* mixer mock */
+.mixer{background:#0a1730;border:1px solid #1d3963;border-radius:16px;padding:12px;box-shadow:0 30px 70px -30px #000c}
+.mbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;font-size:12px;font-weight:600;letter-spacing:.02em}
+.tag{padding:3px 8px;border-radius:5px;background:var(--red);color:#fff}
+.tag.g{background:var(--grn)}
+.mbar .tc{color:#ffb4b0;font-variant-numeric:tabular-nums;font-weight:500}
+.mbar .trn{margin-left:auto;background:#14305a;color:#cfe0ff;border-radius:5px;padding:3px 10px;min-width:84px;text-align:center}
+.mbar .trn.on{background:var(--or);color:#fff}
+.screen{position:relative;aspect-ratio:16/9;overflow:hidden;border-radius:8px;background:#000;outline:2px solid var(--red);outline-offset:-1px;perspective:1400px}
+.screen img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.sting{position:absolute;inset:-5% -20%;transform:translateX(-120%);z-index:5;pointer-events:none;display:grid;place-items:center;background:linear-gradient(100deg,transparent 0 14%,var(--or) 14% 50%,var(--brand) 50% 86%,transparent 86%)}
+.sting img{position:static;width:18%;height:auto;border-radius:22%}
+.dip{position:absolute;inset:0;background:#000;opacity:0;z-index:4;pointer-events:none}
+.thumbs{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:7px;margin-top:10px}
+.thumbs button{position:relative;padding:0;border:1.5px solid #213f6b;border-radius:6px;overflow:hidden;background:#000;cursor:pointer;aspect-ratio:16/9}
+.thumbs button img{width:100%;height:100%;object-fit:cover}
+.thumbs button.pgm{border-color:var(--red)}
+.thumbs button.pvw{border-color:var(--grn)}
+.thumbs b{position:absolute;left:3px;top:3px;font-size:9.5px;line-height:1;padding:3px 4px;border-radius:3px;background:#000a;color:#fff;font-weight:600}
+.thumbs .pgm b{background:var(--red)}.thumbs .pvw b{background:var(--grn)}
+.tbarw{display:flex;align-items:center;gap:10px;margin-top:10px;font-size:12px;color:var(--mut);letter-spacing:.04em}
+.tbar{flex:1;height:5px;border-radius:9px;background:#132a52;overflow:hidden}
+.tbar i{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--grn),var(--or),var(--red))}
+.cap{margin-top:8px;font-size:14px;color:var(--mut);min-height:1.6em;font-weight:300}
+.cap b{color:var(--ink);font-weight:500}
+
+/* numbers */
+.nums{background:var(--bg2);border-block:1px solid #142b4f;padding-block:clamp(36px,4vw,52px)}
+.nums ul{list-style:none;margin:0 auto;padding:0;max-width:1200px;display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:22px 20px}
+.nums b{display:block;font-size:clamp(30px,3vw,40px);line-height:1.1;font-weight:500;letter-spacing:-.03em;color:#fff}
+.nums li:first-child b{color:var(--or2)}
+.nums span{color:var(--mut);font-size:14px;font-weight:300}
+
+/* pain */
+.pain{background:var(--brand)}
+.pain .lead{color:#c3d4ea}
+.pain-grid{display:grid;gap:18px}
+@media(min-width:900px){.pain-grid{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}}
+.pcard{border-radius:14px;padding:clamp(22px,3vw,32px);display:grid;gap:16px;align-content:start}
+.pcard.before{background:#05264d;border:1px solid #1c4677}
+.pcard.after{background:#fff;color:#0b1c36}
+.pcard h3{font-size:15px;font-weight:500;color:#9fc0e6;letter-spacing:0}
+.pcard.after h3{color:#a24a10}
+.pcard ul{margin:0;padding:0;list-style:none;display:grid;gap:14px}
+.pcard li{display:grid;grid-template-columns:24px minmax(0,1fr);gap:12px;align-items:center;font-size:17px;font-weight:400}
+.pcard li svg{width:22px;height:22px}
+.pcard.before li svg{color:#ff7a70}
+.pcard.after li svg{color:var(--or)}
+.pain .more-row{margin-top:18px}
+.pain .link{color:#ffd0ad}
+
+/* unique cards */
+.uni{display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr))}
+.ucard{background:var(--card);border:1px solid var(--line);border-radius:14px;overflow:hidden;display:grid;grid-template-rows:auto 1fr;cursor:pointer;transition:border-color .2s,transform .2s}
+.ucard:hover{border-color:#3a6296;transform:translateY(-2px)}
+.ucard .media{position:relative;aspect-ratio:16/10;overflow:hidden;background:#08152b}
+.ucard .media>img{width:100%;height:100%;object-fit:cover}
+.ucard .txt{padding:18px 20px 16px;display:grid;gap:6px;align-content:start}
+.ucard .txt p{color:var(--mut);font-weight:300;font-size:15px}
+.ucard .link{min-height:36px;margin-top:2px}
+.ucard.wide{grid-column:1/-1}
+@media(min-width:900px){.ucard.wide{grid-template-columns:minmax(0,7fr) minmax(0,5fr);grid-template-rows:auto}.ucard.wide .media{aspect-ratio:auto;min-height:330px}.ucard.wide .txt{align-content:center;padding:32px}.ucard.wide h3{font-size:24px}}
+.more{display:none}
+.mini3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px;padding:5px;height:100%}
+.mini3 img{width:100%;height:100%;object-fit:cover;border-radius:6px}
+.phonepair{display:flex;justify-content:center;align-items:center;gap:6%;height:100%;padding:14px;background:radial-gradient(circle at 50% 60%,#1b3b6d,#08152b 70%)}
+.tally-ph{position:relative}
+.tally-ph::after{content:"";position:absolute;inset:-4px;border-radius:36px;box-shadow:0 0 20px 4px #e5302a;opacity:.2;animation:glow 1.6s ease-in-out infinite alternate;pointer-events:none}
+@keyframes glow{to{opacity:.85}}
+.vert{display:flex;align-items:center;justify-content:center;gap:5%;height:100%;padding:16px;background:#08152b}
+.vert .land{position:relative;width:62%;aspect-ratio:16/9;border-radius:6px;overflow:hidden}
+.vert .land img{width:100%;height:100%;object-fit:cover}
+.vert .crop{position:absolute;top:0;bottom:0;width:31.6%;left:28%;border:2px solid var(--or);box-shadow:0 0 0 999px #0009;animation:pan 6s ease-in-out infinite alternate}
+.vert .tall{width:20%;aspect-ratio:9/16;border-radius:8px;border:2px solid #24344f;background:url(img/f-mc.webp) 40% 50%/auto 100% no-repeat;animation:pan2 6s ease-in-out infinite alternate}
+@keyframes pan{from{left:20%}to{left:44%}}
+@keyframes pan2{from{background-position:29% 50%}to{background-position:64% 50%}}
+.media.ai{display:grid;place-items:center;background:linear-gradient(135deg,#1a9a4e 0 50%,#003a70 50%)}
+.media.ai div{display:grid;justify-items:center;gap:4px;background:#06142bd9;border-radius:12px;padding:18px 26px;text-align:center}
+.media.ai svg{width:44px;height:44px;color:var(--or2)}
+.media.ai span{color:var(--mut);font-size:13px}
+.badge{position:absolute;left:12px;top:12px;font-size:12px;font-weight:500;background:#000b;color:#fff;border-radius:6px;padding:4px 9px}
+
+/* phone frame */
+.phone{border-radius:30px;padding:7px;background:#05070c;box-shadow:inset 0 0 0 1.5px #2a3242,0 20px 50px -20px #000;flex:none}
+.phone img{border-radius:24px;width:100%;height:auto}
+
+/* demos */
+.demo{display:grid;gap:20px;align-items:start}
+@media(min-width:980px){.demo{grid-template-columns:minmax(0,7fr) minmax(0,4fr)}}
+.panel{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:20px;display:grid;gap:14px}
+.panel .lbl{font-size:13px;color:var(--mut);font-weight:400;margin:0}
+.tgrid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}
+.tgrid button,.lgrid button,.dur button{min-height:44px;border-radius:8px;border:1px solid #22406b;background:#102a50;color:#d5e3fa;font:500 14px/1.2 var(--ff);cursor:pointer;letter-spacing:.01em}
+.tgrid button[aria-pressed=true],.lgrid button[aria-pressed=true],.dur button[aria-pressed=true]{background:var(--or);border-color:var(--or);color:#fff}
+.row2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px}
+.row2 .auto{background:var(--red);color:#fff}
+.dur{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:7px}
+input[type=range]{width:100%;height:40px;accent-color:var(--or)}
+.mon2{display:grid;gap:10px}
+.labels{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:13.5px;color:var(--mut)}
+.labels b{font-weight:600}
+.stage{position:relative;aspect-ratio:16/9;background:#003a70;border-radius:12px;overflow:hidden}
+.tile{position:absolute;border-radius:8px;overflow:hidden;transition:left .6s cubic-bezier(.6,0,.2,1),top .6s cubic-bezier(.6,0,.2,1),width .6s cubic-bezier(.6,0,.2,1),height .6s cubic-bezier(.6,0,.2,1),opacity .4s}
+.tile img{width:100%;height:100%;object-fit:cover}
+.tile span{position:absolute;left:6px;bottom:6px;font-size:clamp(9px,1.1vw,12px);font-weight:500;background:#003a70;color:#fff;padding:2px 7px;border-radius:4px;border-left:2px solid var(--or)}
+.lgrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}
+.lgrid button:last-child{grid-column:1/-1}
+
+/* features */
+.feat{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr))}
+.fcard{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:20px;display:grid;gap:10px;align-content:start;text-decoration:none;color:var(--ink);transition:border-color .2s}
+.fcard:hover{border-color:#3a6296}
+.fcard .ic{width:38px;height:38px;border-radius:10px;display:grid;place-items:center;background:#14315d;color:var(--or2)}
+.fcard .ic svg{width:20px;height:20px}
+.fcard p{color:var(--mut);font-weight:300;font-size:14.5px}
+.fcard .go{font-size:14px;color:var(--or2);font-weight:500}
+
+/* gallery */
+.gal{display:flex;gap:14px;overflow-x:auto;scroll-snap-type:x mandatory;padding-bottom:10px;scrollbar-color:#2c4f86 transparent}
+.gal figure{margin:0;flex:0 0 min(88%,940px);scroll-snap-align:start;display:grid;gap:8px}
+.gal figure img{border-radius:10px;border:1px solid #1d3963;width:100%;height:auto}
+.gal figcaption{color:var(--mut);font-size:14px;font-weight:300}
+.gal figcaption b{color:var(--ink);font-weight:500}
+.galnav{display:flex;gap:8px;justify-content:flex-end;margin-top:6px}
+.galnav button{width:44px;height:44px;border-radius:10px;border:1px solid #22406b;background:#102a50;color:#fff;cursor:pointer;display:grid;place-items:center}
+
+/* remote */
+.rgrid{display:grid;gap:clamp(24px,4vw,48px);align-items:center}
+@media(min-width:1000px){.rgrid{grid-template-columns:minmax(0,4fr) minmax(0,7fr)}}
+.phones{display:flex;gap:14px;overflow-x:auto;scroll-snap-type:x mandatory;padding:16px}
+.phones figure{margin:0;flex:0 0 max(140px,calc((100% - 42px)/4));scroll-snap-align:start;display:grid;gap:8px;justify-items:center}
+.phones figcaption{font-size:13px;color:var(--mut)}
+.pages{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 0;padding:0;list-style:none}
+.pages li{font-size:13.5px;border:1px solid #2a4a78;border-radius:99px;padding:5px 12px;color:#cfdcf0}
+
+/* flow */
+.flow{display:grid;gap:14px;align-items:center}
+@media(min-width:900px){.flow{grid-template-columns:minmax(0,3fr) minmax(0,2fr) minmax(0,4fr)}}
+.node{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;display:grid;gap:8px}
+.node img{border-radius:8px;outline:2px solid var(--red)}
+.node.enc{background:var(--brand);border-color:#1d4f86;text-align:center}
+.node .note{color:#a9bdd8}
+.outs{display:grid;gap:7px}
+.out{display:grid;grid-template-columns:minmax(60px,1fr) auto;gap:12px;align-items:center;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 14px;font-size:14.5px}
+.out .line{position:relative;height:3px;border-radius:3px;background:#1b3a66;overflow:hidden}
+.out .line i{position:absolute;top:0;left:0;width:30%;height:100%;border-radius:3px;background:var(--or);animation:flow 1.6s linear infinite}
+.out:nth-child(2n) .line i{animation-delay:-.5s}.out:nth-child(3n) .line i{animation-delay:-1s}
+@keyframes flow{from{transform:translateX(-100%)}to{transform:translateX(340%)}}
+
+/* install */
+.igrid{display:grid;gap:clamp(24px,4vw,48px)}
+@media(min-width:960px){.igrid{grid-template-columns:minmax(0,6fr) minmax(0,5fr)}}
+.steps{list-style:none;margin:0;padding:0;display:grid;gap:14px;counter-reset:s}
+.steps li{display:grid;grid-template-columns:34px minmax(0,1fr);gap:14px;align-items:start;counter-increment:s}
+.steps li::before{content:counter(s);width:34px;height:34px;border-radius:50%;border:1px solid var(--or);color:var(--or2);font-weight:500;display:grid;place-items:center;font-size:14.5px}
+.steps b{display:block;font-weight:500}
+.steps span{color:var(--mut);font-weight:300;font-size:15px}
+.copybox{display:flex;align-items:center;gap:10px;background:#04101f;border:1px solid #1d3963;border-radius:10px;padding:6px 6px 6px 14px;margin-top:8px}
+.copybox code{background:none;padding:0;flex:1;color:#cfe3ff;font-size:13.5px}
+.copybox button,.prehead button{min-height:38px;padding:0 14px;border-radius:8px;border:1px solid #2a4a78;background:#102a50;color:#fff;font:500 13.5px/1.2 var(--ff);cursor:pointer;flex:none}
+.keys{display:grid;gap:6px;margin:0;padding:0;list-style:none}
+.keys li{display:grid;grid-template-columns:minmax(120px,auto) minmax(0,1fr);gap:14px;align-items:center;border-bottom:1px solid #172f55;padding:9px 2px;font-size:15px}
+.keys li span{color:var(--mut);font-weight:300}
+
+/* docs */
+.docs .wrap{display:grid;gap:28px}
+@media(min-width:980px){.docs .wrap{grid-template-columns:250px minmax(0,1fr)}.docs aside{position:sticky;top:84px;align-self:start;max-height:calc(100vh - 100px);overflow:auto}}
+.toc{display:grid;gap:2px;align-content:start}
+.toc a{color:var(--mut);text-decoration:none;padding:6px 10px;border-radius:7px;font-size:14px;font-weight:300}
+.toc a:hover{background:#0f2547;color:var(--ink)}
+@media(max-width:979px){.toc{display:none}}
+.search{display:flex;gap:8px;align-items:center;background:#0c2142;border:1px solid #22406b;border-radius:10px;padding:0 12px;margin-bottom:10px}
+.search input{flex:1;min-height:44px;background:none;border:0;color:var(--ink);font:400 16px/1.3 var(--ff);outline:none}
+.search:focus-within{outline:2px solid #8cc4ff}
+.dcount{font-size:13.5px;color:#7f92b0;margin:0 0 10px}
+details.doc{background:var(--card);border:1px solid var(--line);border-radius:12px;margin-bottom:8px}
+details.doc summary{cursor:pointer;list-style:none;display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:4px 14px;padding:14px 18px;min-height:56px}
+details.doc summary::-webkit-details-marker{display:none}
+details.doc summary::after{content:"";width:9px;height:9px;border-right:1.5px solid var(--mut);border-bottom:1.5px solid var(--mut);transform:rotate(45deg);grid-row:1/3;grid-column:2;transition:transform .2s}
+details.doc[open] summary::after{transform:rotate(225deg)}
+.st{font-weight:500;font-size:16px}
+.ss{color:var(--mut);font-size:14px;font-weight:300}
+.db{padding:4px 18px 20px;display:grid;gap:12px;border-top:1px solid var(--line);padding-top:16px}
+.db h4{font-size:15px;font-weight:600;color:#ffcfae;margin-top:6px;letter-spacing:0}
+.db ul,.db ol{margin:0;padding-left:20px;display:grid;gap:6px;color:#d3deee;font-weight:300}
+.db p{color:#d3deee;font-weight:300}
+.db b{font-weight:500;color:#fff}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:14.5px}
+th,td{text-align:left;vertical-align:top;padding:8px 12px;border-bottom:1px solid #1d3963;font-weight:300}
+th{color:#ffcfae;font-weight:500;white-space:nowrap}
+pre{margin:0;background:#04101f;border:1px solid #1d3963;border-radius:10px;padding:14px;overflow-x:auto;font-size:13px;line-height:1.55;color:#cfe3ff}
+.prehead{display:flex;justify-content:space-between;align-items:center;gap:10px}
+.nohit{display:none;color:var(--mut)}
+
+/* faq + download */
+.faq{display:grid;gap:8px;max-width:860px}
+.faq details{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:0 18px}
+.faq summary{cursor:pointer;min-height:54px;display:flex;align-items:center;font-weight:500;font-size:16px;list-style:none;gap:12px}
+.faq summary::-webkit-details-marker{display:none}
+.faq summary::after{content:"+";margin-left:auto;font-size:22px;font-weight:300;color:var(--or2)}
+.faq details[open] summary::after{content:"–"}
+.faq details p{padding:0 0 16px;color:var(--mut);font-weight:300}
+.dl{background:var(--or)}
+.dl .wrap{display:grid;gap:22px;align-items:center}
+@media(min-width:900px){.dl .wrap{grid-template-columns:minmax(0,1fr) auto}}
+.dl h2{color:#fff}
+.dl p{color:#fff3ea;font-weight:300}
+.dl .btn{background:#0b1c36;color:#fff}
+.dl .btn.ghost{background:transparent;box-shadow:inset 0 0 0 1px #ffffffaa}
+footer{background:#040d1d;color:#7f92b0;font-size:13.5px;font-weight:300}
+footer .wrap{display:flex;flex-wrap:wrap;gap:10px 28px;align-items:center;justify-content:space-between}
+footer a{color:#c9d6ea}
+
+/* dialog */
+dialog{border:1px solid #2a4a78;border-radius:16px;padding:0;background:#0b1e3d;color:var(--ink);width:min(760px,calc(100% - 32px));max-height:calc(100% - 48px);overflow:auto;box-shadow:0 40px 100px -20px #000}
+dialog::backdrop{background:#020812bf}
+.dm{aspect-ratio:16/9;background:#08152b;overflow:hidden}
+.dm>*{width:100%;height:100%}
+.dm img{width:100%;height:100%;object-fit:cover}
+.dm .vert,.dm .phonepair,.dm .mini3{height:100%}
+.dbody{padding:22px 24px 24px;display:grid;gap:12px}
+.dbody h3{font-size:22px}
+.dtext{color:#c9d6ea;font-weight:300;display:grid;gap:10px}
+.dtext ul{margin:0;padding-left:20px;display:grid;gap:8px}
+.dtext b{font-weight:500;color:#fff}
+.dtext a{color:var(--or2)}
+.dclose{position:sticky;top:10px;float:right;margin:10px 10px -54px 0;width:44px;height:44px;border-radius:50%;border:0;background:#000a;color:#fff;cursor:pointer;display:grid;place-items:center;z-index:3}
+.dclose svg{width:18px;height:18px}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+@media(max-width:600px){table{font-size:13.5px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid #1d3963}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:7.5em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7em;margin-inline-start:-7.5em;white-space:normal;color:#ffcfae}.stack td:empty{display:none}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-dl" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M12 3v12m0 0 5-5m-5 5-5-5M4 19h16"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="m7 7 10 10m0-10L7 17"/></symbol>
+  <symbol id="i-ok" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="m5 12.5 4.5 4.5L19 7.5"/></symbol>
+  <symbol id="i-ar" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M5 12h14m-5-5 5 5-5 5"/></symbol>
+  <symbol id="i-tr" viewBox="0 0 24 24"><rect x="3" y="5" width="12" height="14" rx="2" fill="none" stroke="currentColor" stroke-width="1.7"/><path fill="currentColor" d="M17 5h2a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-2z"/></symbol>
+  <symbol id="i-au" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" d="M6 4v16M12 4v16M18 4v16"/><rect x="3.5" y="12" width="5" height="3" rx="1" fill="currentColor"/><rect x="9.5" y="7" width="5" height="3" rx="1" fill="currentColor"/><rect x="15.5" y="14" width="5" height="3" rx="1" fill="currentColor"/></symbol>
+  <symbol id="i-gr" viewBox="0 0 24 24"><rect x="2.5" y="4" width="19" height="13" rx="2" fill="none" stroke="currentColor" stroke-width="1.7"/><rect x="5" y="12" width="9" height="3" rx="1" fill="currentColor"/><path d="M8 20h8" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></symbol>
+  <symbol id="i-in" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" d="M3 7h12v10H3zM15 10l6-3v10l-6-3"/></symbol>
+  <symbol id="i-gu" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" d="M3 20c.6-3.6 3-5.5 6-5.5s5.4 1.9 6 5.5M17 6v6M14 9h6"/></symbol>
+  <symbol id="i-rec" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.7"/><circle cx="12" cy="12" r="4" fill="currentColor"/></symbol>
+  <symbol id="i-pen" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" d="M4 20l1-5L15.5 4.5a2.1 2.1 0 0 1 3 3L8 18zM13.5 6.5l3 3"/></symbol>
+  <symbol id="i-sh" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" d="M12 3 4.5 6v5.5c0 4.6 3.2 8.2 7.5 9.5 4.3-1.3 7.5-4.9 7.5-9.5V6z"/><path fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" d="m8.8 12 2.2 2.2 4.2-4.4"/></symbol>
+  <symbol id="i-l" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="m15 5-7 7 7 7"/></symbol>
+  <symbol id="i-r" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="m9 5 7 7-7 7"/></symbol>
+  <symbol id="i-se" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="m15.5 15.5 5 5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+</svg>
+
+<header>
+  <div class="hd">
+    <a class="brand" href="#top"><img src="img/logo.png" alt="" width="30" height="30">Haidangshow <span>Mixer</span></a>
+    <nav class="scroll" aria-label="Mục lục trang">
+      <a href="#vi-sao">Vì sao</a><a href="#doc-quyen">Điểm khác biệt</a><a href="#chuyen-canh">Demo</a><a href="#tinh-nang">Tính năng</a><a href="#dieu-khien">Điều khiển</a><a href="#cach-dung">Cách dùng</a><a href="#tai-lieu">Tài liệu</a><a href="#hoi-dap">Hỏi đáp</a>
+    </nav>
+    <a class="btn pri" href="#tai-ve"><svg class="i"><use href="#i-dl"/></svg>Tải về</a>
+  </div>
+</header>
+
+<main id="top">
+<section class="band hero">
+  <div class="wrap">
+    <div class="hero-copy">
+      <span class="chip"><i></i>Bản thử nghiệm cho macOS</span>
+      <h1>Bàn trộn hình livestream, chạy thẳng trên Mac</h1>
+      <p class="lead">Chuyển cảnh, đồ hoạ, tỷ số, khách mời từ xa, ghi hình và phát nhiều nơi trong một app tiếng Việt. Miễn phí, mã nguồn mở.</p>
+      <div class="cta">
+        <a class="btn pri" href="https://github.com/Manhmamanh/FreeShow/releases/download/rust-mixer-latest/HaidangshowMixer-arm64.dmg"><svg class="i"><use href="#i-dl"/></svg>Tải cho Mac chip Apple</a>
+        <a class="btn ghost" href="https://github.com/Manhmamanh/FreeShow/releases/download/rust-mixer-latest/HaidangshowMixer-x64.dmg">Bản cho Mac Intel</a>
+      </div>
+      <ul class="facts"><li>Apple Silicon và Intel</li><li>Giao diện tiếng Việt</li><li>Điều khiển bằng điện thoại</li></ul>
+    </div>
+    <div class="mixer" aria-label="Màn hình Program đang tự chuyển cảnh, ảnh chụp từ app">
+      <div class="mbar"><span class="tag">PROGRAM</span><span class="tag g">● LIVE</span><span class="tc" id="tc">00:00:00</span><span class="trn" id="trn">FADE</span></div>
+      <div class="screen" id="hs">
+        <img id="hA" src="img/f-mc.webp" alt="Khung hình Program: người dẫn chương trình, tên khách, đồng hồ có âm lịch, chữ chạy" width="1440" height="810">
+        <img id="hB" src="img/f-split.webp" alt="" width="1440" height="810" style="opacity:0">
+        <div class="dip" id="hDip"></div>
+        <div class="sting" id="hSt"><img src="img/logo.png" alt=""></div>
+      </div>
+      <div class="thumbs" id="thumbs"></div>
+      <div class="tbarw"><span>T&#8209;BAR</span><div class="tbar"><i id="tbi"></i></div></div>
+      <p class="cap" id="cap"><b>Tên khách, đồng hồ âm lịch, chữ chạy</b> lên hình cùng lúc</p>
+    </div>
+  </div>
+</section>
+
+<section class="nums" aria-label="Con số" style="padding-left:max(5vw,16px);padding-right:max(5vw,16px)">
+  <ul>
+    <li><b>9</b><span>kiểu chuyển cảnh</span></li>
+    <li><b>18</b><span>mẫu tên khách</span></li>
+    <li><b>7</b><span>môn tự tính điểm</span></li>
+    <li><b>4 + 5</b><span>ô PiP và bố cục</span></li>
+    <li><b>A–G</b><span>bus âm thanh</span></li>
+    <li><b>6</b><span>trang điều khiển</span></li>
+  </ul>
+</section>
+
+<section class="band pain" id="vi-sao">
+  <div class="wrap">
+    <div class="sec-head">
+      <h2>vMix chưa có bản cho Mac</h2>
+      <p class="lead">Người dùng Mac muốn làm show chuyên nghiệp vẫn phải mượn thêm máy Windows.</p>
+    </div>
+    <div class="pain-grid">
+      <div class="pcard before">
+        <h3>Hiện nay</h3>
+        <ul>
+          <li><svg><use href="#i-x"/></svg>vMix chỉ chạy trên Windows</li>
+          <li><svg><use href="#i-x"/></svg>Mac chip Apple không có Boot Camp</li>
+          <li><svg><use href="#i-x"/></svg>Máy ảo, giả lập: chưa được kiểm thử</li>
+          <li><svg><use href="#i-x"/></svg>Mua thêm máy, mang hai máy đi sự kiện</li>
+        </ul>
+      </div>
+      <div class="pcard after">
+        <h3>Với Haidangshow Mixer</h3>
+        <ul>
+          <li><svg><use href="#i-ok"/></svg>App native cho Apple Silicon và Intel</li>
+          <li><svg><use href="#i-ok"/></svg>GPU Metal, mã hoá phần cứng Apple</li>
+          <li><svg><use href="#i-ok"/></svg>Đủ bộ của một bàn trộn chuyên nghiệp</li>
+          <li><svg><use href="#i-ok"/></svg>Tiếng Việt, miễn phí, mã nguồn mở</li>
+        </ul>
+      </div>
+    </div>
+    <div class="more-row" data-card>
+      <button type="button" class="link" data-open>Xem chi tiết và nguồn <svg class="i"><use href="#i-ar"/></svg></button>
+      <h3 hidden>vMix và người dùng Mac</h3>
+      <div class="more">
+        <ul>
+          <li><b>Không có bản Mac.</b> Trang hỗ trợ của vMix ghi rõ vMix chỉ chạy trên Windows; vì dựa trên Direct3D (chỉ có trên Windows) nên không phát triển bản cho macOS.</li>
+          <li><b>Boot Camp chỉ dành cho Mac Intel đời cũ.</b> Theo vMix, chỉ những máy này chạy được vMix qua Boot Camp. Mac chip Apple (M1 trở đi) không có Boot Camp.</li>
+          <li><b>Máy ảo, giả lập.</b> vMix chưa kiểm thử cách này trên Mac chip Apple; người dùng trên diễn đàn vMix khuyên không dùng cho chương trình quan trọng nếu không có máy dự phòng.</li>
+          <li><b>Haidangshow Mixer</b> viết bằng Rust, dựng hình trên GPU qua Metal, ghi hình và livestream bằng chip mã hoá VideoToolbox (mã hoá một lần, chia cho mọi nơi phát), có đủ Preview/Program, T&#8209;bar, 9 kiểu chuyển cảnh, PiP, đồ hoạ, replay, bus âm thanh, PTZ, MIDI, NDI, tally.</li>
+        </ul>
+        <p class="note">Nguồn: <a href="https://www.vmix.com/knowledgebase/article.aspx/7/can-vmix-run-on-a-mac">vMix Knowledge Base, “Can vMix run on a Mac?”</a> và <a href="https://forums.vmix.com/posts/m94292-Is-Vmix-compatible-with-Rosetta-2-for-new-mini-Mac-s-M1">diễn đàn vMix</a>, xem tháng 12/2026.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="doc-quyen">
+  <div class="wrap">
+    <div class="sec-head">
+      <h2>Có sẵn, không cần plugin</h2>
+      <p class="lead">Những tính năng hiếm bàn trộn nào có sẵn. Bấm vào thẻ để xem chi tiết.</p>
+    </div>
+    <div class="uni">
+      <div class="ucard wide" data-card tabindex="0">
+        <div class="media"><img src="img/f-sport.webp" alt="Bảng tỷ số bóng chuyền 25-21, 18-16, kèm PiP tròn của bình luận viên" width="1440" height="810" loading="lazy"><span class="badge">Khung hình Program thật</span></div>
+        <div class="txt"><h3>Tự tính điểm 7 môn</h3><p>Chạm bên thắng pha bóng, app lo phần còn lại.</p><button type="button" class="link" data-open>Xem chi tiết <svg class="i"><use href="#i-ar"/></svg></button>
+          <div class="more"><p>Bóng đá, bóng rổ, bóng chuyền, tennis, pickleball, cầu lông, bóng bàn. Chạm vào đội thắng pha bóng: app tự cộng điểm, tự đóng set, tự đổi bên giao.</p><ul><li>Tennis: 0-15-30-40-AD hoặc golden point, tie-break, super tie-break.</li><li>Pickleball: luật side-out với lời gọi điểm “4-2-1”.</li><li>Bóng rổ +1/+2/+3 và lỗi đồng đội; bóng đá có thẻ đỏ và đồng hồ trận.</li><li>Nhiều điện thoại chấm cùng lúc (trọng tài, bàn kỹ thuật), tất cả đồng bộ.</li></ul></div></div>
+      </div>
+      <div class="ucard" data-card tabindex="0">
+        <div class="media"><img src="img/f-mc.webp" alt="Đồng hồ trên hình: 10:58, Thứ Sáu 18/12/2026, Âm lịch 10/11 Bính Ngọ" width="1440" height="810" loading="lazy" style="object-position:0 0;transform:scale(1.9);transform-origin:0 0"></div>
+        <div class="txt"><h3>Âm lịch ngay trên hình</h3><p>Giờ, ngày dương, ngày âm và thời tiết.</p><button type="button" class="link" data-open>Xem chi tiết <svg class="i"><use href="#i-ar"/></svg></button>
+          <div class="more"><p>Giờ (có hoặc không giây), thứ, ngày dương lịch và <b>âm lịch Việt Nam</b> có can chi, tháng nhuận. Thêm địa điểm và thời tiết (Open-Meteo, miễn phí) tự cập nhật 15 phút một lần. Đặt ở 9 vị trí, đổi font, màu, cỡ.</p></div></div>
+      </div>
+      <div class="ucard" data-card tabindex="0">
+        <div class="media"><div class="mini3"><img src="img/f-poll.webp" alt="Bình chọn trực tiếp" loading="lazy"><img src="img/f-draw.webp" alt="Bốc thăm may mắn" loading="lazy"><img src="img/f-comment.webp" alt="Bình luận khán giả lên hình" loading="lazy"></div></div>
+        <div class="txt"><h3>Bình chọn, bốc thăm, bình luận</h3><p>Khán giả tham gia ngay trên sóng.</p><button type="button" class="link" data-open>Xem chi tiết <svg class="i"><use href="#i-ar"/></svg></button>
+          <div class="more"><ul><li><b>Bình chọn:</b> khán giả gõ 1, 2, 3 hoặc A, B, C trong chat, phần trăm cập nhật trực tiếp.</li><li><b>Bốc thăm may mắn:</b> quay tên trên hình, tự bỏ người đã trúng.</li><li><b>Bình luận:</b> lấy từ YouTube, Facebook, TikTok qua Social Stream Ninja hoặc gõ tay, chọn một bình luận đưa lên hình.</li></ul></div></div>
+      </div>
+      <div class="ucard" data-card tabindex="0">
+        <div class="media"><img src="img/ipad-draw.webp" alt="Trang Vẽ iPad: khoanh bảng tỷ số và mũi tên chỉ cầu thủ" width="1400" height="978" loading="lazy"></div>
+        <div class="txt"><h3>Vẽ lên hình bằng iPad</h3><p>Apple Pencil, nét vẽ lên sóng ngay.</p><button type="button" class="link" data-open>Xem chi tiết <svg class="i"><use href="#i-ar"/></svg></button>
+          <div class="more"><p>Mở trang Vẽ iPad, xem Program trực tiếp và vẽ bằng Apple Pencil hoặc ngón tay: bút, dạ quang, khoanh, gạch chân, mũi tên, khung, chữ, tẩy. Có Lên sóng, Bố cục, chế độ Chỉ bút chống chạm nhầm. Trên máy còn có laser, tiêu điểm, phóng to tới 6×.</p></div></div>
+      </div>
+      <div class="ucard" data-card tabindex="0">
+        <div class="media"><div class="phonepair"><div class="phone tally-ph" style="width:34%"><img src="img/ph-tally.webp" alt="Điện thoại hiện ON AIR cho người quay camera 5" loading="lazy"></div><div class="phone" style="width:34%"><img src="img/ph-score.webp" alt="Trang chấm điểm trên điện thoại" loading="lazy"></div></div></div>
+        <div class="txt"><h3>Đèn tally trên điện thoại</h3><p>Người quay biết ngay camera nào đang lên sóng.</p><button type="button" class="link" data-open>Xem chi tiết <svg class="i"><use href="#i-ar"/></svg></button>
+          <div class="more"><p>Mỗi người quay mở một trang: <b>đỏ</b> khi camera lên sóng (kể cả trong PiP, bố cục), <b>xanh</b> khi ở Preview. Có thêm tally kiểu vMix qua cổng TCP 8099 cho thiết bị tally sẵn có.</p></div></div>
+      </div>
+      <div class="ucard" data-card tabindex="0">
+        <div class="media"><div class="vert"><div class="land"><img src="img/f-mc.webp" alt="" loading="lazy"><i class="crop"></i></div><div class="tall" role="img" aria-label="Bản dọc 9:16 cắt từ khung ngang"></div></div></div>
+        <div class="txt"><h3>Bản dọc 9:16 song song</h3><p>Ngang cho YouTube, dọc cho TikTok, cùng lúc.</p><button type="button" class="link" data-open>Xem chi tiết <svg class="i"><use href="#i-ar"/></svg></button>
+          <div class="more"><p>Vừa phát bản ngang, vừa ghi file và/hoặc phát bản dọc cho TikTok, Reels, Shorts. Kéo khung cắt ngay khi đang chạy.</p></div></div>
+      </div>
+      <div class="ucard" data-card tabindex="0">
+        <div class="media"><img src="img/f-split.webp" alt="Slide báo cáo cạnh người dẫn chương trình" width="1440" height="810" loading="lazy"></div>
+        <div class="txt"><h3>Office, PDF, web thành nguồn</h3><p>Kéo file vào là lên hình.</p><button type="button" class="link" data-open>Xem chi tiết <svg class="i"><use href="#i-ar"/></svg></button>
+          <div class="more"><p>PowerPoint, Keynote, Word, Excel, CSV, PDF và trang web đều là nguồn hình. Excel được vẽ thành bảng với số kiểu Việt (1.234.567). Đổi trang bằng phím mũi tên hoặc bút trình chiếu, tự chuyển trang 5–60 giây.</p></div></div>
+      </div>
+      <div class="ucard" data-card tabindex="0">
+        <div class="media"><img src="img/f-countdown.webp" alt="Màn hình chờ đếm ngược 04:56" width="1440" height="810" loading="lazy"></div>
+        <div class="txt"><h3>Màn hình chờ và an toàn sóng</h3><p>Đếm ngược, SLATE, nguồn dự phòng.</p><button type="button" class="link" data-open>Xem chi tiết <svg class="i"><use href="#i-ar"/></svg></button>
+          <div class="more"><ul><li>Màn hình chờ đếm ngược theo phút hoặc tới giờ hẹn (ví dụ 19:30).</li><li>Nút SLATE che sóng khi có sự cố (<kbd>⌘</kbd><kbd>⇧</kbd><kbd>S</kbd>).</li><li>Camera mất tín hiệu thì tự chuyển sang nguồn dự phòng.</li><li>Checklist trước khi lên sóng.</li></ul></div></div>
+      </div>
+      <div class="ucard" data-card tabindex="0">
+        <div class="media"><img src="img/f-grid.webp" alt="Hai khách mời xếp lưới" width="1440" height="810" loading="lazy"></div>
+        <div class="txt"><h3>Khách mời bằng một mã QR</h3><p>Khách không cần cài gì.</p><button type="button" class="link" data-open>Xem chi tiết <svg class="i"><use href="#i-ar"/></svg></button>
+          <div class="more"><p>Khách quét QR hoặc mở link bằng Chrome, Safari, cho phép camera và micro là vào thẳng bàn trộn. Bật trả hình để khách thấy Program và nghe tiếng tổng trừ tiếng của mình. Mạng quá chặt (4G, mạng công ty) có thể chưa vào được.</p></div></div>
+      </div>
+      <div class="ucard" data-card tabindex="0">
+        <div class="media ai"><div><svg><use href="#i-gu"/></svg><b>Apple Vision</b><span>macOS 12 trở lên</span></div></div>
+        <div class="txt"><h3>Tách nền AI, không phông xanh</h3><p>Tách người khỏi nền ngay trên camera.</p><button type="button" class="link" data-open>Xem chi tiết <svg class="i"><use href="#i-ar"/></svg></button>
+          <div class="more"><p>Dùng Apple Vision trên macOS 12 trở lên. Ba mức Nhanh, Cân bằng, Đẹp nhất; chỉnh ngưỡng cắt, mềm viền; dùng chung với chroma key và chỉnh màu.</p></div></div>
+      </div>
+    </div>
+    <p class="note" style="margin-top:16px">Ảnh chụp từ app thật; hình “camera” là tranh minh hoạ, tên người và số liệu là ví dụ. So với bản cài đặt gốc của các bàn trộn phổ biến; plugin bên thứ ba có thể bổ sung một phần.</p>
+  </div>
+</section>
+
+<section class="band" id="chuyen-canh" style="background:var(--bg2)">
+  <div class="wrap">
+    <div class="sec-head"><h2>Thử chuyển cảnh</h2><p class="lead">Chọn kiểu, bấm AUTO hoặc kéo T&#8209;bar.</p></div>
+    <div class="demo">
+      <div class="mon2">
+        <div class="labels"><span><b style="color:#ff8a84">PROGRAM</b> <span id="dPg">Người dẫn chương trình</span></span><span><b style="color:#5fe39a">PREVIEW</b> <span id="dPv">Tỷ số bóng chuyền</span></span></div>
+        <div class="screen" id="ds">
+          <img id="dA" src="img/f-mc.webp" alt="Khung hình Program trong demo chuyển cảnh" width="1440" height="810" loading="lazy">
+          <img id="dB" src="img/f-sport.webp" alt="" width="1440" height="810" loading="lazy" style="opacity:0">
+          <div class="dip" id="dDip"></div>
+          <div class="sting" id="dSt"><img src="img/logo.png" alt=""></div>
+        </div>
+      </div>
+      <div class="panel">
+        <p class="lbl">Kiểu chuyển cảnh</p>
+        <div class="tgrid" id="tgrid"></div>
+        <p class="lbl">Thời gian</p>
+        <div class="dur" id="dur"><button type="button" data-ms="300">0.3s</button><button type="button" data-ms="500">0.5s</button><button type="button" data-ms="1000" aria-pressed="true">1s</button><button type="button" data-ms="2000">2s</button></div>
+        <div class="row2"><button type="button" class="btn" id="bCut">CUT</button><button type="button" class="btn auto" id="bAuto">AUTO</button></div>
+        <label for="tbar" class="lbl">T&#8209;bar</label>
+        <input type="range" id="tbar" min="0" max="100" value="0" step="1">
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="bo-cuc">
+  <div class="wrap">
+    <div class="sec-head"><h2>Năm bố cục, đổi một chạm</h2><p class="lead">Các ô trượt mượt khi đổi.</p></div>
+    <div class="demo">
+      <div class="stage" id="stage" aria-label="Khung hình minh hoạ bố cục">
+        <div class="tile" data-k="c"><img src="img/s-slide.webp" alt="Slide báo cáo" loading="lazy"></div>
+        <div class="tile" data-k="a"><img src="img/s-cam-mc.webp" alt="Người dẫn chương trình" loading="lazy"><span>Minh Anh</span></div>
+        <div class="tile" data-k="b"><img src="img/s-cam-khach.webp" alt="Khách mời" loading="lazy"><span>Khách mời</span></div>
+      </div>
+      <div class="panel">
+        <p class="lbl">Bố cục</p>
+        <div class="lgrid" id="lgrid">
+          <button type="button" data-l="full">Toàn màn hình</button><button type="button" data-l="split" aria-pressed="true">Chia đôi</button><button type="button" data-l="wide">Nội dung lớn</button><button type="button" data-l="sidebar">Cột khách</button><button type="button" data-l="grid">Lưới khách</button><button type="button" data-l="flip" aria-pressed="false">Đổi bên</button>
+        </div>
+        <p class="note">Đổi bằng nút, phím <kbd>L</kbd>, điện thoại hoặc Stream Deck.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="tinh-nang" style="background:var(--bg2)">
+  <div class="wrap">
+    <div class="sec-head"><h2>Đủ cho cả buổi sản xuất</h2><p class="lead">Từ hội nghị, gala, lớp học tới giải thể thao.</p></div>
+    <div class="feat">
+      <a class="fcard" href="#d-chuyen-canh" data-doc><div class="ic"><svg><use href="#i-tr"/></svg></div><h3>Chuyển cảnh</h3><p>CUT, AUTO, T&#8209;bar, 9 hiệu ứng, 4 ô PiP</p><span class="go">Tài liệu →</span></a>
+      <a class="fcard" href="#d-nguon" data-doc><div class="ic"><svg><use href="#i-in"/></svg></div><h3>Nguồn hình</h3><p>Camera, màn hình, NDI, SRT, Office, web</p><span class="go">Tài liệu →</span></a>
+      <a class="fcard" href="#d-am-thanh" data-doc><div class="ic"><svg><use href="#i-au"/></svg></div><h3>Âm thanh</h3><p>Bus A–G, mix-minus, EQ, Compressor, PFL</p><span class="go">Tài liệu →</span></a>
+      <a class="fcard" href="#d-lop-phu" data-doc><div class="ic"><svg><use href="#i-gr"/></svg></div><h3>Đồ hoạ</h3><p>18 mẫu tên khách, tỷ số, chữ chạy, template HTML</p><span class="go">Tài liệu →</span></a>
+      <a class="fcard" href="#d-livestream" data-doc><div class="ic"><svg><use href="#i-rec"/></svg></div><h3>Ghi hình và phát</h3><p>REC, ISO, YouTube, Facebook, TikTok, OBS, Replay</p><span class="go">Tài liệu →</span></a>
+      <a class="fcard" href="#d-khach-moi" data-doc><div class="ic"><svg><use href="#i-gu"/></svg></div><h3>Khách mời</h3><p>Link, QR, trả hình; người từ Zoom, Teams, Meet</p><span class="go">Tài liệu →</span></a>
+      <a class="fcard" href="#d-trinh-chieu" data-doc><div class="ic"><svg><use href="#i-pen"/></svg></div><h3>Trình chiếu</h3><p>Laser, bút, tiêu điểm, bàn diễn giả, iPad</p><span class="go">Tài liệu →</span></a>
+      <a class="fcard" href="#d-xuat-hinh" data-doc><div class="ic"><svg><use href="#i-sh"/></svg></div><h3>Xuất hình</h3><p>Máy chiếu, MultiView, camera ảo, 4K, 9:16</p><span class="go">Tài liệu →</span></a>
+    </div>
+
+    <h3 style="margin:clamp(40px,6vw,64px) 0 14px;font-size:22px">Giao diện thật</h3>
+    <div class="gal" id="gal" tabindex="0" aria-label="Ảnh chụp giao diện, dùng phím mũi tên để xem">
+      <figure><img src="img/ui-main.webp" alt="Màn hình chính" width="1680" height="1050" loading="lazy"><figcaption><b>Màn hình chính</b> · Preview, Program, chuyển cảnh, âm thanh</figcaption></figure>
+      <figure><img src="img/ui-overlay.webp" alt="Bảng Lớp phủ" width="1680" height="1050" loading="lazy"><figcaption><b>Lớp phủ</b> · 18 mẫu tên khách xem bằng chính tên khách</figcaption></figure>
+      <figure><img src="img/ui-pip.webp" alt="Bảng PiP và bố cục" width="1680" height="1050" loading="lazy"><figcaption><b>PiP và bố cục</b> · chọn người, khung, màu nền</figcaption></figure>
+      <figure><img src="img/ui-live.webp" alt="Bảng Livestream" width="1680" height="1050" loading="lazy"><figcaption><b>Livestream</b> · nhiều nơi phát, gửi sang OBS</figcaption></figure>
+      <figure><img src="img/ui-remote.webp" alt="Bảng Điều khiển từ xa" width="1680" height="1050" loading="lazy"><figcaption><b>Điều khiển từ xa</b> · quét QR là dùng</figcaption></figure>
+      <figure><img src="img/ui-multiview.webp" alt="Cửa sổ MultiView" width="1280" height="760" loading="lazy"><figcaption><b>MultiView</b> · mọi nguồn trên một màn hình</figcaption></figure>
+    </div>
+    <div class="galnav"><button type="button" id="gp" aria-label="Ảnh trước"><svg class="i"><use href="#i-l"/></svg></button><button type="button" id="gn" aria-label="Ảnh sau"><svg class="i"><use href="#i-r"/></svg></button></div>
+  </div>
+</section>
+
+<section class="band" id="dieu-khien">
+  <div class="wrap rgrid">
+    <div class="sec-head" style="margin:0">
+      <h2>Điện thoại thành bàn điều khiển</h2>
+      <p class="lead">Quét QR trong cùng Wi-Fi, không cần cài app. Nhiều máy cùng lúc, tất cả đồng bộ.</p>
+      <ul class="pages"><li>Bảng điều khiển</li><li>Chấm điểm</li><li>Stream Deck</li><li>Đèn tally</li><li>Vẽ iPad</li><li>Lớp phủ OBS</li></ul>
+      <a class="link" href="#d-dieu-khien" data-doc>Xem chi tiết từng trang <svg class="i"><use href="#i-ar"/></svg></a>
+    </div>
+    <div class="phones" aria-label="Ảnh chụp các trang trên điện thoại">
+      <figure><div class="phone"><img src="img/ph-remote.webp" alt="Trang Bảng điều khiển trên iPhone" width="585" height="1266" loading="lazy"></div><figcaption>Bảng điều khiển</figcaption></figure>
+      <figure><div class="phone"><img src="img/ph-score.webp" alt="Trang Chấm điểm trên iPhone" width="585" height="1266" loading="lazy"></div><figcaption>Chấm điểm</figcaption></figure>
+      <figure><div class="phone"><img src="img/ph-deck.webp" alt="Trang Stream Deck trên iPhone" width="585" height="1266" loading="lazy"></div><figcaption>Stream Deck</figcaption></figure>
+      <figure><div class="phone tally-ph"><img src="img/ph-tally.webp" alt="Trang Tally báo ON AIR" width="585" height="1266" loading="lazy"></div><figcaption>Đèn tally</figcaption></figure>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="phat-song" style="background:var(--bg2)">
+  <div class="wrap">
+    <div class="sec-head"><h2>Mã hoá một lần, phát mọi nơi</h2><p class="lead">Thêm nơi phát chỉ tốn băng thông mạng, không tốn thêm CPU hay GPU.</p></div>
+    <div class="flow">
+      <div class="node"><img src="img/f-poll.webp" alt="Khung hình Program" width="1440" height="810" loading="lazy"><span>Program</span></div>
+      <div class="node enc"><span>Mã hoá 1 lần</span><span class="note">VideoToolbox</span></div>
+      <div class="outs">
+        <div class="out"><div class="line"><i></i></div><span>YouTube · Facebook · TikTok · RTMP</span></div>
+        <div class="out"><div class="line"><i></i></div><span>Ghi MP4 và ISO</span></div>
+        <div class="out"><div class="line"><i></i></div><span>OBS qua UDP</span></div>
+        <div class="out"><div class="line"><i></i></div><span>NDI, camera ảo</span></div>
+        <div class="out"><div class="line"><i></i></div><span>Bản dọc 9:16</span></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="cach-dung">
+  <div class="wrap igrid">
+    <div>
+      <div class="sec-head"><h2>Bắt đầu trong 5 bước</h2></div>
+      <ol class="steps">
+        <li><div><b>Tải bản đúng máy</b><span>Chip Apple M… thì tải bản Apple Silicon, chip Intel thì tải bản Intel.</span></div></li>
+        <li><div><b>Kéo vào Applications</b><span>Mở file .dmg, kéo app vào thư mục Applications.</span></div></li>
+        <li><div><b>Mở khoá app một lần</b><span>Dán lệnh này vào Terminal rồi Enter.</span>
+          <div class="copybox"><code id="xattr">xattr -cr "/Applications/Haidangshow Mixer.app"</code><button type="button" data-copy="xattr">Copy</button></div></div></li>
+        <li><div><b>Cấp quyền</b><span>Camera, Micro, Ghi màn hình, rồi mở lại app.</span></div></li>
+        <li><div><b>Thêm nguồn và lên sóng</b><span>“+ Thêm nguồn”, phím số chọn Preview, Space chạy AUTO.</span></div></li>
+      </ol>
+    </div>
+    <div>
+      <h3 style="font-size:20px;margin-bottom:12px">Phím tắt chính</h3>
+      <ul class="keys">
+        <li><span><kbd>1</kbd>…<kbd>9</kbd></span><span>Chọn Preview</span></li>
+        <li><span><kbd>Space</kbd></span><span>AUTO</span></li>
+        <li><span><kbd>C</kbd> · <kbd>B</kbd></span><span>CUT · màn đen</span></li>
+        <li><span><kbd>←</kbd> <kbd>→</kbd></span><span>Đổi trang slide</span></li>
+        <li><span><kbd>L</kbd></span><span>Bố cục kế tiếp</span></li>
+        <li><span><kbd>F1</kbd></span><span>Xem tất cả phím tắt</span></li>
+      </ul>
+      <a class="link" href="#d-phim-tat" data-doc style="margin-top:6px">Toàn bộ phím tắt <svg class="i"><use href="#i-ar"/></svg></a>
+    </div>
+  </div>
+</section>
+
+<section class="band docs" id="tai-lieu" style="background:var(--bg2)">
+  <div class="wrap">
+    <aside>
+      <h2 style="font-size:28px;margin-bottom:14px">Tài liệu</h2>
+      <div class="search"><svg class="i" style="color:#7f92b0"><use href="#i-se"/></svg><input id="q" type="search" placeholder="Tìm: tỷ số, NDI, PiP…" aria-label="Tìm trong tài liệu"></div>
+      <nav class="toc" id="toc" aria-label="Mục lục tài liệu"></nav>
+    </aside>
+    <div id="docs">
+      <p class="dcount" id="dcount">18 mục. Bấm vào một mục để mở.</p>
+      <p class="nohit" id="nohit">Không thấy mục nào khớp. Thử “PiP”, “Bus”, “Stream Deck”.</p>
+{{DOCS}}
+    </div>
+  </div>
+</section>
+
+<section class="band" id="hoi-dap">
+  <div class="wrap">
+    <div class="sec-head"><h2>Hỏi đáp</h2></div>
+    <div class="faq">
+      <details><summary>Máy Mac nào dùng được?</summary><p>Mac chip Apple (M1 trở lên) tải bản Apple Silicon, Mac chip Intel tải bản Intel. Tách nền AI cần macOS 12 trở lên.</p></details>
+      <details><summary>Có bản cho Windows không?</summary><p>Bản phát hành hiện chỉ dành cho macOS.</p></details>
+      <details><summary>Mở app báo “bị hỏng” hoặc “không thể mở”?</summary><p>Chạy lệnh <code>xattr -cr "/Applications/Haidangshow Mixer.app"</code> trong Terminal rồi mở lại. macOS chặn app tải từ Internet chưa qua kiểm duyệt của Apple; lệnh này gỡ chặn cho riêng app.</p></details>
+      <details><summary>Có mất phí không?</summary><p>Không. Miễn phí, mã nguồn mở theo giấy phép GPL-3.0.</p></details>
+      <details><summary>Có cần Internet không?</summary><p>Bàn trộn, ghi hình và điều khiển bằng điện thoại trong cùng Wi-Fi chạy không cần Internet. Cần Internet khi livestream, gọi khách mời từ xa, lấy thời tiết hay dữ liệu online.</p></details>
+      <details><summary>Phát nhiều nơi có nặng máy không?</summary><p>App mã hoá một lần rồi chia cho mọi nơi, nên thêm nơi phát chủ yếu tốn băng thông upload.</p></details>
+      <details><summary>Dùng chung với OBS, Stream Deck, Companion được không?</summary><p>Được: OBS qua UDP, NDI hoặc Browser Source; Stream Deck qua plugin hoặc trang /deck; Companion qua HTTP API; thiết bị tally kiểu vMix qua cổng 8099.</p></details>
+      <details><summary>Đã đủ ổn định cho chương trình thật chưa?</summary><p>Đây là bản thử nghiệm, một số phần chưa thử trên phần cứng thật (xem mục Giới hạn hiện tại trong tài liệu). Hãy chạy thử với thiết bị của bạn trước buổi diễn.</p></details>
+    </div>
+  </div>
+</section>
+
+<section class="band dl" id="tai-ve">
+  <div class="wrap">
+    <div style="display:grid;gap:10px">
+      <h2>Tải Haidangshow Mixer cho Mac</h2>
+      <p id="relnote">Bản thử nghiệm, cập nhật ngày 15/12/2026. Miễn phí, mã nguồn mở GPL-3.0.</p>
+    </div>
+    <div class="cta">
+      <a class="btn" href="https://github.com/Manhmamanh/FreeShow/releases/download/rust-mixer-latest/HaidangshowMixer-arm64.dmg"><svg class="i"><use href="#i-dl"/></svg>Apple Silicon <small id="szA">36 MB</small></a>
+      <a class="btn" href="https://github.com/Manhmamanh/FreeShow/releases/download/rust-mixer-latest/HaidangshowMixer-x64.dmg"><svg class="i"><use href="#i-dl"/></svg>Intel <small id="szI">45 MB</small></a>
+      <a class="btn ghost" href="https://github.com/Manhmamanh/FreeShow/releases/tag/rust-mixer-latest">Trang phát hành</a>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer class="band" style="padding-block:26px">
+  <div class="wrap">
+    <a class="brand" href="#top"><img src="img/logo.png" alt="" width="30" height="30">Haidangshow <span>Mixer</span></a>
+    <span>Mã nguồn: <a href="https://github.com/Manhmamanh/FreeShow">github.com/Manhmamanh/FreeShow</a></span>
+    <span>vMix, OBS, Stream Deck, Zoom và các tên khác là nhãn hiệu của chủ sở hữu tương ứng.</span>
+  </div>
+</footer>
+
+<dialog id="dlg" aria-labelledby="dlgT">
+  <button type="button" class="dclose" id="dlgX" aria-label="Đóng"><svg><use href="#i-x"/></svg></button>
+  <div class="dm" id="dlgM"></div>
+  <div class="dbody"><h3 id="dlgT"></h3><div class="dtext" id="dlgB"></div></div>
+</dialog>
+
+<script>
+{
+  const RM = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const $ = id => document.getElementById(id);
+
+  // ---------- transition engine, shared by the hero and the demo ----------
+  function makeAnims(kind, A, B, dip, st, dur) {
+    const ease = 'cubic-bezier(.6,0,.2,1)', o = { duration: dur, easing: ease, fill: 'both' }, lin = { duration: dur, easing: 'linear', fill: 'both' };
+    const L = [], an = (el, k, opt = o) => L.push(el.animate(k, opt));
+    const hold = [{ opacity: 0 }, { opacity: 0, offset: .5 }, { opacity: 1, offset: .501 }, { opacity: 1 }];
+    switch (kind) {
+      case 'FADE': an(B, [{ opacity: 0 }, { opacity: 1 }]); break;
+      case 'WIPE': an(B, [{ clipPath: 'inset(0 100% 0 0)' }, { clipPath: 'inset(0 0% 0 0)' }]); break;
+      case 'SLIDE': an(B, [{ transform: 'translateX(100%)' }, { transform: 'translateX(0)' }]); break;
+      case 'PUSH': an(A, [{ transform: 'translateX(0)' }, { transform: 'translateX(-100%)' }]); an(B, [{ transform: 'translateX(100%)' }, { transform: 'translateX(0)' }]); break;
+      case 'ZOOM': an(B, [{ opacity: 0, transform: 'scale(1.35)' }, { opacity: 1, transform: 'scale(1)' }]); break;
+      case 'DIP': an(dip, [{ opacity: 0 }, { opacity: 1, offset: .5 }, { opacity: 0 }], lin); an(B, hold, lin); break;
+      case 'IRIS': an(B, [{ clipPath: 'circle(0% at 50% 50%)' }, { clipPath: 'circle(72% at 50% 50%)' }]); break;
+      case 'CUBE':
+        an(A, [{ transformOrigin: '100% 50%', transform: 'translateX(0) rotateY(0deg)' }, { transformOrigin: '100% 50%', transform: 'translateX(-100%) rotateY(-90deg)' }]);
+        an(B, [{ transformOrigin: '0% 50%', transform: 'translateX(100%) rotateY(90deg)' }, { transformOrigin: '0% 50%', transform: 'translateX(0) rotateY(0deg)' }]); break;
+      case 'STINGER': an(st, [{ transform: 'translateX(-120%)' }, { transform: 'translateX(120%)' }], { duration: dur, easing: 'cubic-bezier(.45,0,.55,1)', fill: 'both' }); an(B, hold, lin); break;
+    }
+    return L;
+  }
+  function pair(a, b, dip, st) {
+    const p = { cur: a, nxt: b, dip, st, anims: [] };
+    p.prep = async src => { p.nxt.src = src; try { await p.nxt.decode(); } catch (e) {} };
+    p.start = (kind, dur) => {
+      p.anims.forEach(x => x.cancel());
+      p.cur.style.zIndex = 1; p.nxt.style.zIndex = 2; p.nxt.style.opacity = 1;
+      p.anims = makeAnims(kind, p.cur, p.nxt, p.dip, p.st, dur);
+      return p.anims;
+    };
+    p.commit = () => {
+      const c = p.cur; p.cur = p.nxt; p.nxt = c;
+      p.cur.style.zIndex = 1; p.cur.style.opacity = 1; p.nxt.style.zIndex = 0; p.nxt.style.opacity = 0;
+      p.anims.forEach(x => x.cancel()); p.anims = [];
+    };
+    p.reset = () => { p.anims.forEach(x => x.cancel()); p.anims = []; p.nxt.style.opacity = 0; };
+    return p;
+  }
+
+  // ---------- hero ----------
+  const shots = [
+    ['f-mc', 'Tên khách, đồng hồ âm lịch, chữ chạy', 'lên hình cùng lúc'],
+    ['f-split', 'Bố cục chia đôi', 'slide cạnh người dẫn'],
+    ['f-sport', 'Tỷ số bóng chuyền', 'kèm PiP bình luận viên'],
+    ['f-poll', 'Bình chọn trực tiếp', 'khán giả gõ 1, 2, 3'],
+    ['f-grid', 'Lưới khách mời', 'tên dưới mỗi người'],
+    ['f-draw', 'Bốc thăm may mắn', 'quay tên trên sóng'],
+  ];
+  const kinds = ['WIPE', 'IRIS', 'PUSH', 'ZOOM', 'STINGER', 'CUBE', 'DIP', 'SLIDE', 'FADE'];
+  const thumbs = $('thumbs');
+  thumbs.innerHTML = shots.map((s, i) => `<button type="button" data-i="${i}" aria-label="${s[1]}"><img src="img/${s[0]}.webp" alt="" loading="lazy"><b>${i + 1}</b></button>`).join('');
+  const hp = pair($('hA'), $('hB'), $('hDip'), $('hSt'));
+  let on = 0, k = 0, busy = false, timer = null;
+  const mark = () => thumbs.querySelectorAll('button').forEach((b, i) => {
+    const p = i === on, v = i === (on + 1) % shots.length;
+    b.className = p ? 'pgm' : v ? 'pvw' : '';
+    b.querySelector('b').textContent = p ? 'ON AIR' : v ? 'PVW' : i + 1;
+  });
+  const capt = i => { $('cap').innerHTML = ''; const b = document.createElement('b'); b.textContent = shots[i][1]; $('cap').append(b, ' ' + shots[i][2]); };
+  mark();
+  async function heroGo(to, kind) {
+    if (busy || to === on) return; busy = true;
+    await hp.prep(`img/${shots[to][0]}.webp`);
+    $('trn').textContent = kind; $('trn').classList.add('on');
+    const dur = RM ? 1 : 1100;
+    const L = hp.start(RM ? 'FADE' : kind, dur);
+    const bar = $('tbi'), t0 = performance.now();
+    const tick = now => { const t = Math.min(1, (now - t0) / dur); bar.style.width = (t * 100) + '%'; if (t < 1) requestAnimationFrame(tick); };
+    requestAnimationFrame(tick);
+    await Promise.all(L.map(a => a.finished.catch(() => {})));
+    hp.commit(); on = to; mark(); capt(on);
+    $('trn').classList.remove('on'); setTimeout(() => { bar.style.width = '0%'; }, 300);
+    busy = false;
+  }
+  const loop = () => { clearTimeout(timer); timer = setTimeout(async () => { await heroGo((on + 1) % shots.length, kinds[k++ % kinds.length]); loop(); }, 2600); };
+  thumbs.addEventListener('click', async e => { const b = e.target.closest('button'); if (!b) return; clearTimeout(timer); await heroGo(+b.dataset.i, kinds[k++ % kinds.length]); if (!RM) loop(); });
+  const heroObs = new IntersectionObserver(es => { if (es[0].isIntersecting && !RM) loop(); else clearTimeout(timer); });
+  heroObs.observe($('hs'));
+  const tStart = Date.now() - 754000, pad = n => String(n).padStart(2, '0');
+  setInterval(() => { const s = Math.floor((Date.now() - tStart) / 1000); $('tc').textContent = `${pad(s / 3600 | 0)}:${pad((s / 60 | 0) % 60)}:${pad(s % 60)}`; }, 1000);
+
+  // ---------- transition demo ----------
+  const dshots = [['f-mc', 'Người dẫn chương trình'], ['f-sport', 'Tỷ số bóng chuyền'], ['f-poll', 'Bình chọn trực tiếp'], ['f-grid', 'Lưới khách mời']];
+  const dp = pair($('dA'), $('dB'), $('dDip'), $('dSt'));
+  let dOn = 0, dKind = 'WIPE', dMs = 1000, dBusy = false, scrub = null, base = 0;
+  const tg = $('tgrid');
+  tg.innerHTML = kinds.map(x => `<button type="button" data-k="${x}" aria-pressed="${x === dKind}">${x === 'STINGER' ? 'STING' : x}</button>`).join('');
+  const dLabels = () => { $('dPg').textContent = dshots[dOn][1]; $('dPv').textContent = dshots[(dOn + 1) % dshots.length][1]; };
+  tg.addEventListener('click', e => { const b = e.target.closest('button'); if (!b || dBusy || scrub) return; dKind = b.dataset.k; tg.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x === b)); });
+  $('dur').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; dMs = +b.dataset.ms; $('dur').querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x === b)); });
+  const nextSrc = () => `img/${dshots[(dOn + 1) % dshots.length][0]}.webp`;
+  const dDone = () => { dp.commit(); dOn = (dOn + 1) % dshots.length; dLabels(); dp.prep(nextSrc()); };
+  dp.prep(nextSrc());
+  $('bAuto').addEventListener('click', async () => {
+    if (dBusy || scrub) return; dBusy = true;
+    await dp.prep(nextSrc());
+    const L = dp.start(RM ? 'FADE' : dKind, RM ? 1 : dMs);
+    await Promise.all(L.map(a => a.finished.catch(() => {})));
+    dDone(); dBusy = false;
+  });
+  $('bCut').addEventListener('click', async () => {
+    if (dBusy || scrub) return; dBusy = true; await dp.prep(nextSrc());
+    dp.start('FADE', 1); dDone(); dBusy = false;
+  });
+  const tb = $('tbar');
+  tb.addEventListener('input', () => {
+    if (dBusy) return;
+    const v = +tb.value, t = Math.min(1, Math.abs(v - base) / 100);
+    if (!scrub) { if (t === 0) return; scrub = dp.start(RM ? 'FADE' : dKind, 1000); scrub.forEach(a => a.pause()); }
+    scrub.forEach(a => { a.currentTime = t * 1000; });
+    if (t >= 1) { dDone(); scrub = null; base = v; }
+    else if (t === 0) { dp.reset(); scrub = null; }
+  });
+  dLabels();
+
+  // ---------- layout demo ----------
+  const LAY = {
+    full: { c: [0, 0, 100, 100, 1], a: [100, 70, 22, 22, 0], b: [100, 70, 22, 22, 0] },
+    split: { c: [2.5, 26.75, 46.5, 46.5, 1], a: [51, 26.75, 46.5, 46.5, 1], b: [100, 26.75, 46.5, 46.5, 0] },
+    wide: { c: [2, 18, 64, 64, 1], a: [68, 18, 30, 64, 1], b: [100, 18, 30, 64, 0] },
+    sidebar: { c: [2, 14, 72, 72, 1], a: [76, 14, 22, 22, 1], b: [76, 39, 22, 22, 1] },
+    grid: { c: [-60, 26.75, 46.5, 46.5, 0], a: [2.5, 26.75, 46.5, 46.5, 1], b: [51, 26.75, 46.5, 46.5, 1] },
+  };
+  let lay = 'split', flip = false;
+  const tiles = [...document.querySelectorAll('#stage .tile')];
+  const drawLay = () => tiles.forEach(t => {
+    let [x, y, w, h, o] = LAY[lay][t.dataset.k];
+    if (flip) x = 100 - x - w;
+    Object.assign(t.style, { left: x + '%', top: y + '%', width: w + '%', height: h + '%', opacity: o, zIndex: t.dataset.k === 'c' ? 1 : 2 });
+  });
+  $('lgrid').addEventListener('click', e => {
+    const b = e.target.closest('button'); if (!b) return;
+    if (b.dataset.l === 'flip') { flip = !flip; b.setAttribute('aria-pressed', flip); }
+    else { lay = b.dataset.l; $('lgrid').querySelectorAll('button:not([data-l=flip])').forEach(x => x.setAttribute('aria-pressed', x === b)); }
+    drawLay();
+  });
+  drawLay();
+
+  // ---------- gallery ----------
+  const gal = $('gal');
+  const step = d => { const f = gal.querySelector('figure'); gal.scrollBy({ left: d * (f.clientWidth + 14), behavior: RM ? 'auto' : 'smooth' }); };
+  $('gp').addEventListener('click', () => step(-1)); $('gn').addEventListener('click', () => step(1));
+  gal.addEventListener('keydown', e => { if (e.key === 'ArrowRight') { e.preventDefault(); step(1); } if (e.key === 'ArrowLeft') { e.preventDefault(); step(-1); } });
+
+  // ---------- detail popup ----------
+  const dlg = $('dlg');
+  const openCard = card => {
+    const media = card.querySelector('.media');
+    $('dlgM').innerHTML = ''; $('dlgM').hidden = !media;
+    if (media) {
+      const c = media.cloneNode(true); c.querySelectorAll('img').forEach(i => { i.loading = 'eager'; i.removeAttribute('style'); });
+      const first = c.firstElementChild; c.querySelectorAll('.badge').forEach(x => x.remove());
+      $('dlgM').append(...c.childNodes);
+      if (first && first.tagName === 'IMG') first.style.objectFit = 'cover';
+    }
+    $('dlgT').textContent = card.querySelector('h3').textContent;
+    $('dlgB').innerHTML = card.querySelector('.more').innerHTML;
+    dlg.showModal();
+  };
+  document.addEventListener('click', e => {
+    const card = e.target.closest('[data-card]');
+    if (card && (e.target.closest('[data-open]') || card.classList.contains('ucard'))) { e.preventDefault(); openCard(card); }
+  });
+  document.addEventListener('keydown', e => {
+    const card = e.target.closest?.('.ucard[data-card]');
+    if (card && e.target === card && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); openCard(card); }
+  });
+  $('dlgX').addEventListener('click', () => dlg.close());
+  dlg.addEventListener('click', e => { if (e.target === dlg) dlg.close(); });
+
+  // ---------- copy buttons ----------
+  document.addEventListener('click', async e => {
+    const b = e.target.closest('[data-copy]'); if (!b) return;
+    const el = $(b.dataset.copy);
+    try { await navigator.clipboard.writeText(el.textContent); b.textContent = 'Đã copy'; }
+    catch (err) { const r = document.createRange(); r.selectNodeContents(el); const s = getSelection(); s.removeAllRanges(); s.addRange(r); b.textContent = 'Đã chọn, nhấn ⌘C'; }
+    setTimeout(() => { b.textContent = 'Copy'; }, 2000);
+  });
+
+  // ---------- latest release: date and sizes straight from GitHub, so a new build shows up by itself ----------
+  fetch('https://api.github.com/repos/Manhmamanh/FreeShow/releases/tags/rust-mixer-latest', { headers: { Accept: 'application/vnd.github+json' } })
+    .then(r => r.ok ? r.json() : null)
+    .then(rel => {
+      if (!rel) return;
+      const find = n => (rel.assets || []).find(x => x.name === n);
+      const A = find('HaidangshowMixer-arm64.dmg'), I = find('HaidangshowMixer-x64.dmg');
+      const mb = x => Math.round(x.size / 1e6) + ' MB';
+      if (A) $('szA').textContent = mb(A);
+      if (I) $('szI').textContent = mb(I);
+      const last = [A, I].filter(Boolean).map(x => x.updated_at).sort().pop();
+      if (last) {
+        const d = new Date(last).toLocaleDateString('vi-VN', { day: '2-digit', month: '2-digit', year: 'numeric' });
+        $('relnote').textContent = `Bản thử nghiệm, cập nhật ngày ${d}. Miễn phí, mã nguồn mở GPL-3.0.`;
+      }
+    })
+    .catch(() => {});
+
+  // ---------- docs ----------
+  const arts = [...document.querySelectorAll('details.doc')];
+  $('toc').innerHTML = arts.map(a => `<a href="#${a.id}" data-doc>${a.querySelector('.st').textContent}</a>`).join('');
+  const openDoc = id => { const d = $(id); if (!d) return; d.open = true; d.scrollIntoView({ behavior: RM ? 'auto' : 'smooth', block: 'start' }); };
+  document.addEventListener('click', e => { const a = e.target.closest('a[data-doc]'); if (!a) return; e.preventDefault(); const id = a.getAttribute('href').slice(1); history.replaceState(null, '', '#' + id); openDoc(id); });
+  if (location.hash.startsWith('#d-')) openDoc(location.hash.slice(1));
+  addEventListener('hashchange', () => { if (location.hash.startsWith('#d-')) openDoc(location.hash.slice(1)); });
+  const fold = s => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\u2011/g, '-').replace(/đ/g, 'd').replace(/Đ/g, 'D').toLowerCase();
+  const plain = arts.map(a => fold(a.textContent));
+  const tocLinks = [...$('toc').querySelectorAll('a')];
+  $('q').addEventListener('input', () => {
+    const q = $('q').value.trim(), words = fold(q).split(/\s+/).filter(Boolean);
+    let n = 0;
+    arts.forEach((a, i) => { const hit = words.every(w => plain[i].includes(w)); a.hidden = !hit; tocLinks[i].hidden = !hit; a.open = words.length > 0 && hit; if (hit) n++; });
+    $('dcount').textContent = words.length ? `${n} mục khớp với “${q}”` : '18 mục. Bấm vào một mục để mở.';
+    $('nohit').style.display = n ? 'none' : 'block';
+  });
+}
+</script>
+</body>
+</html>
